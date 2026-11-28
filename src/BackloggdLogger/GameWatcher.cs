@@ -59,7 +59,7 @@ sealed class GameWatcher(AppState state, ISteamSource steam, IProcessSource proc
     {
         // A poll that comes far too late (UI thread stalled, PC asleep) shortens or drops the sessions running then.
         var tickAt = DateTime.UtcNow;
-        if (_lastTick != default && tickAt - _lastTick > TimeSpan.FromSeconds(30))
+        if (_lastTick != default && tickAt - _lastTick > TimeSpan.FromMilliseconds(_timer.Interval) + TimeSpan.FromSeconds(30))
             Log.Write("sessions", $"Poll gap {(tickAt - _lastTick).TotalSeconds:0}s since {_lastTick.ToLocalTime():s}");
         _lastTick = tickAt;
         var settings = state.Settings;
