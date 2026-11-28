@@ -660,8 +660,11 @@ public static partial class JournalRequest
     {
         if (data is null) return "log data unreadable";
         if (sessionId is null || !NewSessionId().IsMatch(sessionId)) return $"new session id {Short(sessionId ?? "")}";
-        if (playthroughId is null || !playthroughId.All(char.IsAsciiDigit) || playthroughId.Length == 0) return "new session playthrough unreadable";
-        if (!data.Playthroughs.Any(p => p.TryGetValue("id", out var id) && id == playthroughId)) return $"new session playthrough {Short(playthroughId)} not in the log data";
+        if (!NewPlaythrough(data, playthroughId))
+        {
+            if (playthroughId is null || !playthroughId.All(char.IsAsciiDigit) || playthroughId.Length == 0) return "new session playthrough unreadable";
+            if (!data.Playthroughs.Any(p => p.TryGetValue("id", out var id) && id == playthroughId)) return $"new session playthrough {Short(playthroughId)} not in the log data";
+        }
         if (data.SessionDays.Any(d => d.Start is null)) return "log data session days unreadable";
         if (data.SessionDays.Any(d => d.Start <= date && date < (d.End is { } end && end > d.Start ? end : d.Start!.Value.AddDays(1))))
             return "the day already has a session in the log data";
@@ -670,6 +673,11 @@ public static partial class JournalRequest
 
     [GeneratedRegex(@"^-[1-9]\d*$")]
     private static partial Regex NewSessionId();
+
+    // A log with a status and no playthrough (read live 2026-11-28): the box shows playthrough -1,
+    // which the first session's save makes.
+    static bool NewPlaythrough(JournalLogData data, string? playthroughId) =>
+        playthroughId == "-1" && !data.NoLog && data.Playthroughs.Count == 0;
 
     // A session from an earlier day that the run adds to: Backloggd's log data must have it starting
     // before the day and covering it (its range_end_date is exclusive).
@@ -686,6 +694,9 @@ public static partial class JournalRequest
     public static string? CheckSync(JournalLogData? data, string? sessionPlaythrough, string? currentPlaythrough, bool turnedOn)
     {
         if (data is null) return "log data unreadable";
+        // A new playthrough's box has no Sync sessions box; it is made with it off.
+        if (NewPlaythrough(data, sessionPlaythrough))
+            return turnedOn ? "sync: new playthrough has no Sync sessions box" : null;
         if (data.Playthroughs.FirstOrDefault(p => p.TryGetValue("id", out var id) && id == sessionPlaythrough) is not { } p)
             return $"sync: playthrough {Short(sessionPlaythrough ?? "")} not in the log data";
         var loadedOn = (p.GetValueOrDefault("sync_sessions") ?? "").Trim() == "true";
@@ -801,7 +812,8 @@ public static partial class JournalRequest
             if (!x.Dialog.Values.TryGetValue("end", out var endHad) || ParseDay(endHad, x.Date) is not { } lastDay) return "request dates: range_end_date not in the dialog request";
             if (ParseDate(endSent) != lastDay.AddDays(1)) return $"request dates: range_end_date \"{Short(endSent)}\", dialog's last day \"{Short(endHad!)}\"";
         }
-        if (!data.Playthroughs.Any(p => p.TryGetValue("id", out var id) && id == playthroughId)) return $"request dates: playthrough {Short(playthroughId)} not in the log data";
+        var newPlaythrough = x.NewSessionPlaythrough is not null && NewPlaythrough(data, playthroughId);
+        if (!newPlaythrough && !data.Playthroughs.Any(p => p.TryGetValue("id", out var id) && id == playthroughId)) return $"request dates: playthrough {Short(playthroughId)} not in the log data";
         if (x.NewSessionPlaythrough is { } newUnder)
         {
             // A new session: exactly as the page makes one (status 5, nothing but its day and time),
@@ -832,6 +844,18 @@ public static partial class JournalRequest
         foreach (var group in fields.Select(f => (Field: f, M: PlaythroughKey().Match(f.Key))).Where(e => e.M.Success).GroupBy(e => e.M.Groups[1].Value))
         {
             var sent = group.ToDictionary(e => e.M.Groups[2].Value, e => e.Field.Value);
+            if (newPlaythrough && sent.GetValueOrDefault("id")?.Trim() == playthroughId)
+            {
+                // Exactly the empty playthrough the page makes (the Create Log capture of 2026-11-11, again on 2026-11-28).
+                if (sent.Keys.FirstOrDefault(k => !NewPlaythroughKeys.Contains(k)) is { } odd) return $"request playthroughs[{group.Key}][{odd}]: not in a new playthrough";
+                foreach (var k in NewPlaythroughKeys)
+                {
+                    if (!sent.TryGetValue(k, out var v)) return $"request playthroughs[{group.Key}][{k}] missing";
+                    var want = NewPlaythroughValues.TryGetValue(k, out var w) ? w : [""];
+                    if (!want.Contains(v)) return $"request playthroughs[{group.Key}][{k}]: \"{Short(v)}\" in a new playthrough";
+                }
+                continue;
+            }
             if (PlaythroughKeys.FirstOrDefault(k => !sent.ContainsKey(k)) is { } gone) return $"request playthroughs[{group.Key}][{gone}] missing";
             var pid = sent["id"];
             if (data.Playthroughs.FirstOrDefault(p => p.TryGetValue("id", out var id) && id == pid.Trim()) is not { } had)

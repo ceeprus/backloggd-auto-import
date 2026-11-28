@@ -968,6 +968,68 @@ public class JournalRequestTests
         Assert.True(t.SaveSent);
     }
 
+    // A log with a status and no playthrough (Mark as Dropped): the box shows a new playthrough -1, and the
+    // first session's save makes it. Captured live 2026-11-28 (Animal Well, Nov 17, 14m; Backloggd answered 200).
+
+    const string StatusOnlyData = """
+        {"game_log":{"id":116966761,"status":"shelved","rating":0,"is_play":true,"is_playing":false,"is_backlog":false,"is_wishlist":false,"game_liked":false,"time_source":1,"total_hours":0,"total_minutes":0,"avg_finish_time":0,"avg_master_time":0,"time_entries_editions":[],"override_cover_id":null,"last_edited_at":1794956378},"playthroughs":{},"most_recent_playthrough_id":null}
+        """;
+
+    const string NewPlaythroughSave =
+        "game_id=191435&playthroughs%5B0%5D%5Bid%5D=-1&playthroughs%5B0%5D%5Btitle%5D=Log&playthroughs%5B0%5D%5Brating%5D=0&playthroughs%5B0%5D%5Bsync_sessions%5D=false"
+        + "&playthroughs%5B0%5D%5Breview%5D=&playthroughs%5B0%5D%5Breview_spoilers%5D=false&playthroughs%5B0%5D%5Bplatform%5D=&playthroughs%5B0%5D%5Bhours_played%5D="
+        + "&playthroughs%5B0%5D%5Bmins_played%5D=&playthroughs%5B0%5D%5Bis_master%5D=false&playthroughs%5B0%5D%5Bis_replay%5D=false&playthroughs%5B0%5D%5Bstart_date%5D="
+        + "&playthroughs%5B0%5D%5Bfinish_date%5D=&playthroughs%5B0%5D%5Bedition_id%5D=&playthroughs%5B0%5D%5Bedition_type%5D=&playthroughs%5B0%5D%5Bmedium_id%5D="
+        + "&playthroughs%5B0%5D%5Bplayed_platform%5D=&playthroughs%5B0%5D%5Bstorefront_id%5D="
+        + "&dates%5B-1%5D%5B0%5D%5Bid%5D=-1&dates%5B-1%5D%5B0%5D%5Brange_start_date%5D=2026-11-17&dates%5B-1%5D%5B0%5D%5Brange_end_date%5D=2026-11-18"
+        + "&dates%5B-1%5D%5B0%5D%5Bedited%5D=true&dates%5B-1%5D%5B0%5D%5Bstatus%5D=5&dates%5B-1%5D%5B0%5D%5Bnote%5D=&dates%5B-1%5D%5B0%5D%5Bhours%5D="
+        + "&dates%5B-1%5D%5B0%5D%5Bminutes%5D=14&dates%5B-1%5D%5B0%5D%5Bstart_date%5D=&dates%5B-1%5D%5B0%5D%5Bfinish_date%5D=&dates%5B-1%5D%5B0%5D%5Bprivacy%5D="
+        + "&log%5Bid%5D=116966761&log%5Bstatus%5D=shelved&log%5Brating%5D=0&log%5Bis_play%5D=true&log%5Bis_playing%5D=false&log%5Bis_backlog%5D=false"
+        + "&log%5Bis_wishlist%5D=false&log%5Bgame_liked%5D=false&log%5Btime_source%5D=1&log%5Btotal_hours%5D=0&log%5Btotal_minutes%5D=0&log%5Bavg_finish_time%5D=0"
+        + "&log%5Bavg_master_time%5D=0&log%5Boverride_cover_id%5D=209141&log%5Blast_edited_at%5D=1794956378&modal_type=quick";
+
+    static readonly DateOnly Nov17 = new(2026, 11, 17);
+
+    static readonly JournalDialog MadeNov17 = new("-1", new Dictionary<string, string?>
+    {
+        ["privacy"] = "", ["note"] = "", ["status"] = "5", ["id"] = "-1", ["hours"] = "", ["finish_date"] = "", ["start_date"] = "",
+        ["minutes"] = "", ["start"] = "Nov 17", ["end"] = "Nov 17", ["disableStart"] = "false", ["disableFinish"] = "false",
+    });
+
+    static JournalExpect NewPlaythroughExpect(string data = StatusOnlyData) =>
+        new("191435", Nov17, 0, 14, MadeNov17, false, JournalLogData.Parse(data), "209141", "-1");
+
+    static List<KeyValuePair<string, string>> NewPlaythroughFields(string? key = null, string? value = null) =>
+        JournalRequest.ParseBody("application/x-www-form-urlencoded; charset=UTF-8", Encoding.UTF8.GetBytes(NewPlaythroughSave))!
+            .Select(x => x.Key == key ? new KeyValuePair<string, string>(key, value!) : x).ToList();
+
+    [Fact]
+    public void A_first_session_on_a_status_only_log_makes_a_new_playthrough()
+    {
+        var data = JournalLogData.Parse(StatusOnlyData);
+        Assert.Null(JournalRequest.CheckNewSession(data, Nov17, "-1", "-1"));
+        Assert.Null(JournalRequest.CheckSync(data, "-1", "-1", turnedOn: false));
+        Assert.Null(JournalRequest.CheckSave(NewPlaythroughFields(), NewPlaythroughExpect()));
+    }
+
+    [Fact]
+    public void A_new_playthrough_goes_only_where_the_log_has_none()
+    {
+        Assert.Contains("playthrough unreadable", JournalRequest.CheckNewSession(JournalLogData.Parse(LoadedData), Nov9, "-1", "-1"));
+        Assert.Contains("playthrough -1", JournalRequest.CheckSave(NewPlaythroughFields(), NewPlaythroughExpect(LoadedData)));
+        Assert.Contains("no Sync sessions box", JournalRequest.CheckSync(JournalLogData.Parse(StatusOnlyData), "-1", "-1", turnedOn: true));
+    }
+
+    [Theory]
+    [InlineData("playthroughs[0][title]", "Run 2")]
+    [InlineData("playthroughs[0][review]", "great")]
+    [InlineData("playthroughs[0][sync_sessions]", "true")]
+    [InlineData("playthroughs[0][hours_played]", "1")]
+    public void A_new_playthrough_is_sent_exactly_as_the_page_makes_it(string key, string value)
+    {
+        Assert.Contains("new playthrough", JournalRequest.CheckSave(NewPlaythroughFields(key, value), NewPlaythroughExpect()));
+    }
+
     // Sync sessions turned on by the run
 
     // The log data with Sync sessions off for playthrough 901 (its one session holds 5h).
