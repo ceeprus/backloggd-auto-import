@@ -40,12 +40,7 @@ sealed class RegistrySteamSource : ISteamSource
         return GameIds.IsSteamShortcut(id) ? 0 : id;
     }
 
-    static bool SteamRunning()
-    {
-        var found = Process.GetProcessesByName("steam");
-        foreach (var p in found) p.Dispose();
-        return found.Length > 0;
-    }
+    static bool SteamRunning() => ProcessList.Get().Any(p => string.Equals(p.Name, "steam", StringComparison.OrdinalIgnoreCase));
 
     readonly Dictionary<uint, string?> _folders = new();
 
@@ -112,18 +107,11 @@ sealed class WindowsProcessSource : IProcessSource
     public IReadOnlyList<string> RunningKnownEmulators()
     {
         var found = new List<string>();
-        foreach (var p in Process.GetProcesses())
+        foreach (var p in ProcessList.Get())
         {
-            using (p)
-            {
-                try
-                {
-                    if (EmulatorTitles.Detect(p.ProcessName + ".exe") is null) continue;
-                    var path = ProcessPaths.Get(p.Id);
-                    if (path is not null && !found.Contains(path, StringComparer.OrdinalIgnoreCase)) found.Add(path);
-                }
-                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
-            }
+            if (EmulatorTitles.Detect(p.Name + ".exe") is null) continue;
+            var path = ProcessPaths.Get(p.Id);
+            if (path is not null && !found.Contains(path, StringComparer.OrdinalIgnoreCase)) found.Add(path);
         }
         return found;
     }
@@ -150,21 +138,40 @@ sealed class WindowsProcessSource : IProcessSource
         // GOG game is): names are compared first, and the full path is read only for a match.
         var byName = paths.ToLookup(p => Path.GetFileNameWithoutExtension(p), StringComparer.OrdinalIgnoreCase);
         if (byName.Count == 0) return running;
+        foreach (var p in ProcessList.Get())
+        {
+            if (!byName.Contains(p.Name)) continue;
+            var path = ProcessPaths.Get(p.Id);
+            if (path is not null && byName[p.Name].Contains(path, StringComparer.OrdinalIgnoreCase))
+                running[p.Id] = path.ToLowerInvariant();
+        }
+        return running;
+    }
+}
+
+// Running processes by id and name. One walk serves every check of the same poll: a list under half a second old
+// is reused, which is shorter than the 1 s minimum poll, so each poll still sees a fresh one.
+static class ProcessList
+{
+    static long _takenAt;
+    static List<(int Id, string Name)>? _last;
+
+    public static List<(int Id, string Name)> Get()
+    {
+        var now = Environment.TickCount64;
+        if (_last is not null && now - _takenAt < 500) return _last;
+        var list = new List<(int Id, string Name)>();
         foreach (var p in Process.GetProcesses())
         {
             using (p)
             {
-                try
-                {
-                    if (!byName.Contains(p.ProcessName)) continue;
-                    var path = ProcessPaths.Get(p.Id);
-                    if (path is not null && byName[p.ProcessName].Contains(path, StringComparer.OrdinalIgnoreCase))
-                        running[p.Id] = path.ToLowerInvariant();
-                }
+                try { list.Add((p.Id, p.ProcessName)); }
                 catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
             }
         }
-        return running;
+        _last = list;
+        _takenAt = now;
+        return list;
     }
 }
 
