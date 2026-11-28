@@ -694,9 +694,9 @@ public static partial class JournalRequest
     public static string? CheckSync(JournalLogData? data, string? sessionPlaythrough, string? currentPlaythrough, bool turnedOn)
     {
         if (data is null) return "log data unreadable";
-        // A new playthrough's box has no Sync sessions box; it is made with it off.
+        // A new playthrough starts with Sync sessions off, so the script must tick its box.
         if (NewPlaythrough(data, sessionPlaythrough))
-            return turnedOn ? "sync: new playthrough has no Sync sessions box" : null;
+            return turnedOn ? null : "sync sessions off and not turned on";
         if (data.Playthroughs.FirstOrDefault(p => p.TryGetValue("id", out var id) && id == sessionPlaythrough) is not { } p)
             return $"sync: playthrough {Short(sessionPlaythrough ?? "")} not in the log data";
         var loadedOn = (p.GetValueOrDefault("sync_sessions") ?? "").Trim() == "true";
@@ -846,14 +846,20 @@ public static partial class JournalRequest
             var sent = group.ToDictionary(e => e.M.Groups[2].Value, e => e.Field.Value);
             if (newPlaythrough && sent.GetValueOrDefault("id")?.Trim() == playthroughId)
             {
-                // Exactly the empty playthrough the page makes (the Create Log capture of 2026-11-11, again on 2026-11-28).
+                // Exactly the empty playthrough the page makes (the Create Log capture of 2026-11-11, again on 2026-11-28),
+                // with Sync sessions on when the script ticked it.
                 if (sent.Keys.FirstOrDefault(k => !NewPlaythroughKeys.Contains(k)) is { } odd) return $"request playthroughs[{group.Key}][{odd}]: not in a new playthrough";
                 foreach (var k in NewPlaythroughKeys)
                 {
                     if (!sent.TryGetValue(k, out var v)) return $"request playthroughs[{group.Key}][{k}] missing";
-                    var want = NewPlaythroughValues.TryGetValue(k, out var w) ? w : [""];
-                    if (!want.Contains(v)) return $"request playthroughs[{group.Key}][{k}]: \"{Short(v)}\" in a new playthrough";
+                    if (k is "hours_played" or "mins_played") continue;
+                    var bad = k == "sync_sessions" ? v != (x.SyncTurnedOn ? "true" : "false") : NewPlaythroughExpected(k, v) is not null;
+                    if (bad) return $"request playthroughs[{group.Key}][{k}]: \"{Short(v)}\" in a new playthrough";
                 }
+                // Time Played starts at 0; synced, it may already be the session's minutes.
+                var none = new Dictionary<string, string>();
+                if ((x.SyncTurnedOn ? SyncedTotals(sent, none, 0, added) : Totals(sent, none, "hours_played", "mins_played", 0)) is { } time)
+                    return $"request playthroughs[{group.Key}]: {time}";
                 continue;
             }
             if (PlaythroughKeys.FirstOrDefault(k => !sent.ContainsKey(k)) is { } gone) return $"request playthroughs[{group.Key}][{gone}] missing";

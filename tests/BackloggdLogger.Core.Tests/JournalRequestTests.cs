@@ -996,20 +996,32 @@ public class JournalRequestTests
         ["minutes"] = "", ["start"] = "Nov 17", ["end"] = "Nov 17", ["disableStart"] = "false", ["disableFinish"] = "false",
     });
 
-    static JournalExpect NewPlaythroughExpect(string data = StatusOnlyData) =>
-        new("191435", Nov17, 0, 14, MadeNov17, false, JournalLogData.Parse(data), "209141", "-1");
+    // The run ticks the box's Sync sessions (a -1 box has one, read live 2026-11-28), as for any session.
+    static JournalExpect NewPlaythroughExpect(string data = StatusOnlyData, bool syncTurnedOn = true) =>
+        new("191435", Nov17, 0, 14, MadeNov17, false, JournalLogData.Parse(data), "209141", "-1", syncTurnedOn);
 
-    static List<KeyValuePair<string, string>> NewPlaythroughFields(string? key = null, string? value = null) =>
-        JournalRequest.ParseBody("application/x-www-form-urlencoded; charset=UTF-8", Encoding.UTF8.GetBytes(NewPlaythroughSave))!
+    // The captured save with Sync sessions ticked, plus one field set (added when the capture lacks it).
+    static List<KeyValuePair<string, string>> NewPlaythroughFields(string? key = null, string? value = null, string sync = "true")
+    {
+        var f = JournalRequest.ParseBody("application/x-www-form-urlencoded; charset=UTF-8", Encoding.UTF8.GetBytes(NewPlaythroughSave))!
+            .Select(x => x.Key == "playthroughs[0][sync_sessions]" ? new KeyValuePair<string, string>(x.Key, sync) : x)
             .Select(x => x.Key == key ? new KeyValuePair<string, string>(key, value!) : x).ToList();
+        if (key is not null && f.All(x => x.Key != key)) f.Add(new(key, value!));
+        return f;
+    }
 
     [Fact]
     public void A_first_session_on_a_status_only_log_makes_a_new_playthrough()
     {
         var data = JournalLogData.Parse(StatusOnlyData);
         Assert.Null(JournalRequest.CheckNewSession(data, Nov17, "-1", "-1"));
-        Assert.Null(JournalRequest.CheckSync(data, "-1", "-1", turnedOn: false));
+        Assert.Null(JournalRequest.CheckSync(data, "-1", "-1", turnedOn: true));
         Assert.Null(JournalRequest.CheckSave(NewPlaythroughFields(), NewPlaythroughExpect()));
+        // Time Played as the page may send it once synced: empty, 0, or the session's 14m.
+        Assert.Null(JournalRequest.CheckSave(NewPlaythroughFields("playthroughs[0][mins_played]", "14"), NewPlaythroughExpect()));
+        Assert.Null(JournalRequest.CheckSave(NewPlaythroughFields("playthroughs[0][hours_played]", "0"), NewPlaythroughExpect()));
+        // Not ticked: sent off, as captured.
+        Assert.Null(JournalRequest.CheckSave(NewPlaythroughFields(sync: "false"), NewPlaythroughExpect(syncTurnedOn: false)));
     }
 
     [Fact]
@@ -1017,17 +1029,18 @@ public class JournalRequestTests
     {
         Assert.Contains("playthrough unreadable", JournalRequest.CheckNewSession(JournalLogData.Parse(LoadedData), Nov9, "-1", "-1"));
         Assert.Contains("playthrough -1", JournalRequest.CheckSave(NewPlaythroughFields(), NewPlaythroughExpect(LoadedData)));
-        Assert.Contains("no Sync sessions box", JournalRequest.CheckSync(JournalLogData.Parse(StatusOnlyData), "-1", "-1", turnedOn: true));
+        Assert.Contains("off and not turned on", JournalRequest.CheckSync(JournalLogData.Parse(StatusOnlyData), "-1", "-1", turnedOn: false));
     }
 
     [Theory]
-    [InlineData("playthroughs[0][title]", "Run 2")]
-    [InlineData("playthroughs[0][review]", "great")]
-    [InlineData("playthroughs[0][sync_sessions]", "true")]
-    [InlineData("playthroughs[0][hours_played]", "1")]
-    public void A_new_playthrough_is_sent_exactly_as_the_page_makes_it(string key, string value)
+    [InlineData("playthroughs[0][title]", "Run 2", "title")]
+    [InlineData("playthroughs[0][review]", "great", "review")]
+    [InlineData("playthroughs[0][sync_sessions]", "false", "sync_sessions")]
+    [InlineData("playthroughs[0][hours_played]", "1", "hours_played")]
+    [InlineData("playthroughs[0][created_at]", "Nov 28 2026", "[created_at]: not in a new playthrough")]
+    public void A_new_playthrough_is_sent_exactly_as_the_page_makes_it(string key, string value, string why)
     {
-        Assert.Contains("new playthrough", JournalRequest.CheckSave(NewPlaythroughFields(key, value), NewPlaythroughExpect()));
+        Assert.Contains(why, JournalRequest.CheckSave(NewPlaythroughFields(key, value), NewPlaythroughExpect()));
     }
 
     // Sync sessions turned on by the run

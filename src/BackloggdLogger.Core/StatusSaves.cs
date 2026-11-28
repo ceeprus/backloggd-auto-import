@@ -259,6 +259,13 @@ public static partial class JournalRequest
         ["review_spoilers"] = ["false"], ["is_master"] = ["false"], ["is_replay"] = ["false"],
     };
 
+    // Null when a new playthrough's field is sent as the page makes it; otherwise the values it may have.
+    static string[]? NewPlaythroughExpected(string key, string sent)
+    {
+        var want = NewPlaythroughValues.TryGetValue(key, out var w) ? w : [""];
+        return want.Contains(sent) ? null : want;
+    }
+
     public static string? CheckNewLogSave(List<KeyValuePair<string, string>> fields, StatusExpect x)
     {
         var allowed = new HashSet<string>(["game_id", "modal_type", .. NewPlaythroughKeys.Select(k => $"playthroughs[0][{k}]"), .. NewLogKeys.Select(k => $"log[{k}]")]);
@@ -269,11 +276,8 @@ public static partial class JournalRequest
         if (V("game_id") != x.GameId) return "request game_id";
         if (V("modal_type") != "quick") return $"request modal_type {Short(V("modal_type"))}";
         foreach (var k in NewPlaythroughKeys)
-        {
-            var sent = V($"playthroughs[0][{k}]");
-            var want = NewPlaythroughValues.TryGetValue(k, out var w) ? w : [""];
-            if (!want.Contains(sent)) return $"new log: playthroughs[0][{k}] \"{Short(sent)}\", expected {string.Join(" or ", want.Select(v => $"\"{v}\""))}";
-        }
+            if (NewPlaythroughExpected(k, V($"playthroughs[0][{k}]")) is { } want)
+                return $"new log: playthroughs[0][{k}] \"{Short(V($"playthroughs[0][{k}]"))}\", expected {string.Join(" or ", want.Select(v => $"\"{v}\""))}";
         var status = x.Pick.StatusValue ?? x.LoadedStatus;
         if (string.IsNullOrEmpty(status)) return "new log: no status";
         var want2 = new Dictionary<string, string>
