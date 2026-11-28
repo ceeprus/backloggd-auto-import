@@ -91,10 +91,15 @@ public sealed class SessionTracker
         return events;
     }
 
+    // Told about a session that ended under MinSession, which is not recorded.
+    public Action<string, DateTime, TimeSpan>? Dropped { get; set; }
+
     void AddStopIfLongEnough(List<SessionEvent> events, string id, Live s)
     {
         var duration = s.LastSeen - s.Start;
-        if (!s.Forgotten && duration >= MinSession) events.Add(new GameStopped(id, s.Start, duration));
+        if (s.Forgotten) return;
+        if (duration >= MinSession) events.Add(new GameStopped(id, s.Start, duration));
+        else Dropped?.Invoke(id, s.Start, duration);
     }
 }
 

@@ -21,6 +21,20 @@ public class SessionTrackerTests
     }
 
     [Fact]
+    public void A_session_under_the_minimum_is_reported_as_dropped_not_recorded()
+    {
+        var dropped = new List<(string Id, DateTime Start, TimeSpan Duration)>();
+        _t.Dropped = (id, start, duration) => dropped.Add((id, start, duration));
+        // Seen once, then polling stalls for an hour: the session looks 0s long.
+        Poll(0, "steam:1"); Poll(3600); Poll(3602);
+        Assert.Equal(new SessionEvent[] { new GameStarted("steam:1", T0) }, _all);
+        Assert.Equal(new[] { ("steam:1", T0, TimeSpan.Zero) }, dropped);
+        // A forgotten one is no loss.
+        Poll(4000, "steam:2"); _t.Forget("steam:2"); Poll(4002); Poll(4004);
+        Assert.Single(dropped);
+    }
+
+    [Fact]
     public void A_relaunch_inside_the_restart_grace_continues_the_session()
     {
         _t.RestartGrace = TimeSpan.FromSeconds(90);

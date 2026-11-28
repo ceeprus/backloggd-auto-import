@@ -14,7 +14,11 @@ sealed class GameWatcher(AppState state, ISteamSource steam, IProcessSource proc
     readonly Dictionary<string, LauncherGame> _launcherGames = new();
 
     readonly System.Windows.Forms.Timer _timer = new() { Interval = PollMs(state.Settings) };
-    readonly SessionTracker _tracker = new();
+    readonly SessionTracker _tracker = new()
+    {
+        Dropped = (id, start, duration) =>
+            Log.Write("sessions", $"Dropped {id}: started {start.ToLocalTime():s}, seen for {duration.TotalSeconds:0}s, under the minimum"),
+    };
     readonly RunningHold _hold = new();
     readonly RunningHold _playHold = new();
     readonly SeenTitles _seenTitles = new();
@@ -49,8 +53,15 @@ sealed class GameWatcher(AppState state, ISteamSource steam, IProcessSource proc
         if (_timer.Interval != ms) _timer.Interval = ms;
     }
 
+    DateTime _lastTick;
+
     void Tick()
     {
+        // A poll that comes far too late (UI thread stalled, PC asleep) shortens or drops the sessions running then.
+        var tickAt = DateTime.UtcNow;
+        if (_lastTick != default && tickAt - _lastTick > TimeSpan.FromSeconds(30))
+            Log.Write("sessions", $"Poll gap {(tickAt - _lastTick).TotalSeconds:0}s since {_lastTick.ToLocalTime():s}");
+        _lastTick = tickAt;
         var settings = state.Settings;
         SettingsChanged();
         _tracker.MinSession = TimeSpan.FromSeconds(settings.MinSessionSeconds);
