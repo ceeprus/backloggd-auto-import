@@ -13,6 +13,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="UiCheck" />
+    <InternalsVisibleTo Include="Bench" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\BackloggdLogger.Core\BackloggdLogger.Core.csproj" />
