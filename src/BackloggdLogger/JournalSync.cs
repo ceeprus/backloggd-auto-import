@@ -99,6 +99,13 @@ sealed class JournalSync : IDisposable
     internal async Task TickAsync()
     {
         if (_running || _disposed) return;
+        // The kept window got focus between runs: the same as during a run, no more runs this session.
+        if (_warm is { WasActivated: true })
+        {
+            Paused = true;
+            Log.Write("journal", "the kept journal window got focus; no more journal runs until the app starts again");
+            CloseWarm();
+        }
         // A cookie a cut-off run left switched goes back first, under the same gates as a run; after
         // three failed tries this session it waits for the next start and other runs go on.
         if (_state.EditorCookieToRestore is { } left && _cookieTries < MaxCookieTries && Ready() && !Gate().Blocked)
@@ -120,13 +127,20 @@ sealed class JournalSync : IDisposable
         }
         if (!_scheduler.Due || Paused || !_state.Settings.AutoAddJournalTime)
         {
+            // The pass is over: the browser kept for its next day can go.
+            CloseWarm();
             // No pass going on: tell the user about given-up days once nothing is in the way.
             if (!Gate().Blocked) Tell();
             return;
         }
         if (!Ready()) return;
         var job = _scheduler.Next(Gate());
-        if (job is null) return;
+        if (job is null)
+        {
+            CloseWarm();
+            return;
+        }
+        var chain = false;
         _running = true;
         try
         {
@@ -148,9 +162,26 @@ sealed class JournalSync : IDisposable
                 Log.Write("journal", $"{job.GameId} {job.Date:yyyy-MM-dd} not added after {Journal.MaxTries} tries");
             try { _changed(job.GameId); }
             catch (Exception ex) { Log.Write("errors", "journal changed: " + ex); }
+            chain = GoesOn(outcome);
         }
         finally { _running = false; }
+        if (chain) _ = NextSoonAsync();
     }
+
+    // After a run that went through, the next day starts at once instead of at the next tick. A failed or stopped
+    // run waits for the tick as before, so a failing page is never hammered.
+    bool GoesOn(JournalOutcome outcome) =>
+        !_disposed && !Paused && !outcome.Activated && outcome.Kind is JournalOutcomeKind.Saved or JournalOutcomeKind.Already or JournalOutcomeKind.Covered;
+
+    async Task NextSoonAsync()
+    {
+        await Task.Delay(ChainDelayMs);
+        if (_disposed) return;
+        try { await TickAsync(); }
+        catch (Exception ex) { Log.Write("errors", "journal tick: " + ex); }
+    }
+
+    const int ChainDelayMs = 100;
 
     // Told once per run: every hidden save fails the same way until the user signs in.
     public Action? SignedOut { get; set; }
@@ -171,6 +202,7 @@ sealed class JournalSync : IDisposable
 
     async Task RestoreCookieAsync(EditorCookieSaved left)
     {
+        CloseWarm();
         _running = true;
         var done = false;
         try
@@ -195,6 +227,9 @@ sealed class JournalSync : IDisposable
     // The window's cookie hooks: written to state before a switch, cleared after the put-back.
     void Hook(JournalWindow window)
     {
+        // The kept window goes as soon as this one's browser view runs, and before this run switches the editor
+        // cookie: closing puts the owner's cookie back, which must never happen in the middle of a run.
+        window.BrowserReady = CloseWarm;
         window.CookieLeftSwitched = _state.EditorCookieToRestore;
         window.CookieStore = saved =>
         {
@@ -205,6 +240,7 @@ sealed class JournalSync : IDisposable
 
     async Task RunStatusAsync(StatusJob job)
     {
+        var chain = false;
         _running = true;
         try
         {
@@ -222,6 +258,7 @@ sealed class JournalSync : IDisposable
                 Paused = true;
                 Log.Write("journal", "the hidden window got focus; no more runs until the app starts again");
             }
+            chain = GoesOn(outcome);
             var notice = _statuses.Finish(job, outcome);
             if (notice != StatusNotice.None) _statusNotices.Add((job.GameId, job.Pick, notice));
             if (notice == StatusNotice.GaveUp) Log.Write("journal", $"{job.GameId} Mark as {job.Pick.Describe()} not saved; the user is told");
@@ -231,6 +268,7 @@ sealed class JournalSync : IDisposable
             if (outcome.Kind == JournalOutcomeKind.Saved) _scheduler.Kick();
         }
         finally { _running = false; }
+        if (chain) _ = NextSoonAsync();
     }
 
     void Tell()
@@ -269,20 +307,53 @@ sealed class JournalSync : IDisposable
 
     async Task<JournalOutcome> RunHiddenAsync(JournalJob job, Func<bool> shouldStop, Func<int, string?, bool> prepare)
     {
-        using var window = new JournalWindow();
+        var window = new JournalWindow();
         Hook(window);
         window.ShowHidden();
         try { return await window.RunAsync(job, shouldStop, prepare); }
-        finally { window.Close(); }
+        finally { KeepWarm(window); }
     }
 
     async Task<JournalOutcome> RunStatusHiddenAsync(StatusJob job, Func<bool> shouldStop)
     {
-        using var window = new JournalWindow();
+        var window = new JournalWindow();
         Hook(window);
         window.ShowHidden();
         try { return await window.RunStatusAsync(job, shouldStop); }
-        finally { window.Close(); }
+        finally { KeepWarm(window); }
+    }
+
+    // A finished run's window, left open on about:blank until the next run's window is up or the pass ends. It keeps
+    // the WebView2 browser process alive, so the next day's browser view starts in a running process instead of a
+    // new one. Every run still gets a window and a page of its own: nothing of a run is reused.
+    JournalWindow? _warm;
+
+    void KeepWarm(JournalWindow window)
+    {
+        CloseWarm();
+        if (_disposed || Paused || window.WasActivated || window.IsDisposed)
+        {
+            Close(window);
+            return;
+        }
+        _warm = window;
+    }
+
+    void CloseWarm()
+    {
+        var w = _warm;
+        _warm = null;
+        if (w is not null) Close(w);
+    }
+
+    static void Close(JournalWindow window)
+    {
+        try
+        {
+            window.Close();
+            window.Dispose();
+        }
+        catch (Exception ex) { Log.Write("errors", "journal window close: " + ex.Message); }
     }
 
     static async Task<bool> RestoreLeftCookieAsync(EditorCookieSaved saved)
@@ -311,5 +382,6 @@ sealed class JournalSync : IDisposable
     {
         _disposed = true;
         _timer.Dispose();
+        CloseWarm();
     }
 }

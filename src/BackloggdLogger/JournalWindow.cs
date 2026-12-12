@@ -80,6 +80,9 @@ sealed class JournalWindow : Form
     // The window got focus or was found in front during the run.
     public bool WasActivated { get; private set; }
 
+    // Called once the run's browser view has started, before the run switches the editor cookie.
+    internal Action? BrowserReady;
+
 
     public JournalWindow()
     {
@@ -375,6 +378,9 @@ sealed class JournalWindow : Form
         Controls.Add(_web);
         var env = await CoreWebView2Environment.CreateAsync(null, Paths.WebViewData);
         await _web.EnsureCoreWebView2Async(env);
+        // The browser view is up, and no cookie has been touched yet.
+        try { BrowserReady?.Invoke(); }
+        catch (Exception ex) { _notes.Add("browser ready: " + ex.Message); }
         var core = _web.CoreWebView2;
         core.IsMuted = true;
         var settings = core.Settings;
