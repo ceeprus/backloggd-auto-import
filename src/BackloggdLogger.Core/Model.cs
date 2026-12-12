@@ -60,7 +60,22 @@ public sealed class GameRecord
     public EmulatorKind? EmulatorKindOverride { get; set; }
 
     [JsonIgnore]
-    public bool IsEmulator => ExePath is not null && (TreatAsEmulator ?? EmulatorTitles.Detect(Path.GetFileName(ExePath)) is not null);
+    public bool IsEmulator => ExePath is not null && (TreatAsEmulator ?? EmulatorByName());
+
+    // Detect's answer for the current ExePath, kept because polls and journal passes ask on every record each time.
+    string? _byNameFor;
+    bool _byName;
+
+    bool EmulatorByName()
+    {
+        var exe = ExePath!;
+        if (!string.Equals(_byNameFor, exe, StringComparison.Ordinal))
+        {
+            _byName = EmulatorTitles.Detect(Path.GetFileName(exe)) is not null;
+            _byNameFor = exe;
+        }
+        return _byName;
+    }
 
     public bool Asked { get; set; }
 

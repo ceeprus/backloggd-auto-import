@@ -20,14 +20,29 @@ public sealed class StateStore(string path)
 
     public void MarkLoadFailed() => LoadFailed = true;
 
-    string ReadWithRetry()
+    // Bytes, not text: the serializer reads UTF-8 directly, without a second copy of the file as a string.
+    byte[] ReadWithRetry()
     {
-        try { return File.ReadAllText(path); }
+        try { return File.ReadAllBytes(path); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             Thread.Sleep(200);
-            return File.ReadAllText(path);
+            return File.ReadAllBytes(path);
         }
+    }
+
+    // A file saved as UTF-16 or UTF-32 (by hand, in an editor) starts with one of these byte order marks.
+    static bool IsUtf8(byte[] bytes) => bytes is not ([0xFF, 0xFE, ..] or [0xFE, 0xFF, ..] or [0, 0, 0xFE, 0xFF, ..]);
+
+    // UTF-8 without its byte order mark, which File.ReadAllText used to drop.
+    static ReadOnlySpan<byte> Utf8Span(byte[] bytes) =>
+        bytes.AsSpan().StartsWith("﻿"u8) ? bytes.AsSpan(3) : bytes;
+
+    // Read as File.ReadAllText reads it: the encoding its byte order mark names.
+    static string Decoded(byte[] bytes)
+    {
+        using var reader = new StreamReader(new MemoryStream(bytes), System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return reader.ReadToEnd();
     }
 
     public AppState Load(DateTime? now = null)
@@ -44,7 +59,10 @@ public sealed class StateStore(string path)
         if (!File.Exists(path)) return new AppState();
         try
         {
-            var state = JsonSerializer.Deserialize<AppState>(ReadWithRetry(), JsonOptions) ?? new AppState();
+            var bytes = ReadWithRetry();
+            var state = (IsUtf8(bytes)
+                ? JsonSerializer.Deserialize<AppState>(Utf8Span(bytes), JsonOptions)
+                : JsonSerializer.Deserialize<AppState>(Decoded(bytes), JsonOptions)) ?? new AppState();
             var fileTime = File.GetLastWriteTime(path);
             foreach (var g in state.Games.Values) g.FillAddedAt(fileTime);
             return state;
@@ -64,18 +82,108 @@ public sealed class StateStore(string path)
         }
     }
 
+    // Writes the state now and returns once it is on disk; throws when it isn't. A background write still waiting is
+    // dropped: it holds an older copy.
     public void Save(AppState state)
     {
-        var target = LoadFailed ? Path.Combine(Path.GetDirectoryName(path)!, "state.recovered.json") : path;
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var tmp = target + ".tmp";
-        // Flushed to disk before the rename, so a power cut can't leave the new name on empty content.
-        using (var file = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(state, JsonOptions);
+        long seq;
+        lock (_queue)
         {
-            JsonSerializer.Serialize(file, state, JsonOptions);
-            file.Flush(flushToDisk: true);
+            seq = ++_seq;
+            _pending = null;
         }
-        File.Move(tmp, target, overwrite: true);
+        Write(bytes, seq);
+    }
+
+    // Copies the state now, on the caller's thread, and writes the copy to disk on a worker thread, so the caller
+    // doesn't wait for the disk. Copies made faster than the disk takes them are merged: only the newest is written.
+    public void SaveInBackground(AppState state)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(state, JsonOptions);
+        lock (_queue)
+        {
+            _pending = bytes;
+            _pendingSeq = ++_seq;
+            if (_draining) return;
+            _draining = true;
+            _drain = Task.Run(Drain);
+        }
+    }
+
+    // A background write that failed; the next save tries again with the newest copy.
+    public Action<Exception>? BackgroundFailed { get; set; }
+
+    // Waits until every background write has reached the disk (or failed), at most timeout.
+    public bool Flush(TimeSpan? timeout = null)
+    {
+        var end = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(10));
+        while (true)
+        {
+            Task drain;
+            lock (_queue)
+            {
+                if (!_draining) return true;
+                drain = _drain;
+            }
+            var left = end - DateTime.UtcNow;
+            if (left <= TimeSpan.Zero || !drain.Wait(left)) return false;
+        }
+    }
+
+    readonly object _queue = new();
+    readonly object _disk = new();
+    byte[]? _pending;
+    long _pendingSeq;
+    long _seq;
+    long _writtenSeq;
+    bool _draining;
+    Task _drain = Task.CompletedTask;
+
+    void Drain()
+    {
+        while (true)
+        {
+            byte[] bytes;
+            long seq;
+            lock (_queue)
+            {
+                if (_pending is null)
+                {
+                    _draining = false;
+                    return;
+                }
+                bytes = _pending;
+                seq = _pendingSeq;
+                _pending = null;
+            }
+            try { Write(bytes, seq); }
+            catch (Exception ex)
+            {
+                try { BackgroundFailed?.Invoke(ex); }
+                catch (Exception) { }
+            }
+        }
+    }
+
+    // One write at a time, and never an older copy over a newer one.
+    void Write(byte[] bytes, long seq)
+    {
+        lock (_disk)
+        {
+            if (seq <= _writtenSeq) return;
+            var target = LoadFailed ? Path.Combine(Path.GetDirectoryName(path)!, "state.recovered.json") : path;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var tmp = target + ".tmp";
+            // Flushed to disk before the rename, so a power cut can't leave the new name on empty content.
+            using (var file = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                file.Write(bytes);
+                file.Flush(flushToDisk: true);
+            }
+            File.Move(tmp, target, overwrite: true);
+            _writtenSeq = seq;
+        }
     }
 }
 

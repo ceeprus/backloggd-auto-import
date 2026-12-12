@@ -24,6 +24,7 @@ sealed class TrayContext : ApplicationContext
     {
         // No browser profile yet: the Backloggd window was never opened, so nobody signed in.
         var firstRun = !Directory.Exists(Paths.WebViewData);
+        _store.BackgroundFailed = ex => Log.Write("errors", "state save failed: " + ex);
         try { _state = _store.Load(); }
         catch (Exception ex)
         {
@@ -195,9 +196,10 @@ sealed class TrayContext : ApplicationContext
         catch (Exception ex) { Log.Write("errors", "open folder: " + ex); }
     }
 
+    // The state is copied here and written to disk on a worker thread, so the UI never waits for the disk.
     void Save()
     {
-        try { _store.Save(_state); }
+        try { _store.SaveInBackground(_state); }
         catch (Exception ex) { Log.Write("errors", "state save failed: " + ex); }
     }
 
@@ -362,6 +364,8 @@ sealed class TrayContext : ApplicationContext
         _updates?.Dispose();
         _journal.Dispose();
         _windows.Dispose();
+        // The last background write reaches the disk before the app ends.
+        if (!_store.Flush()) Log.Write("errors", "state save still running at exit");
         ExitThread();
     }
 
