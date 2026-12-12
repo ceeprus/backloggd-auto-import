@@ -29,13 +29,14 @@
       await sleep(50);
     }
   };
-  // Waits until sig() gives the same answer for quietMs in a row; null when it never settles.
+  // Waits until sig() gives the same answer for quietMs in a row; null when it never settles. Looked at every 50 ms,
+  // so a box that has settled is seen within 50 ms of its quiet time.
   const settle = async (sig, quietMs, maxMs) => {
     const end = Date.now() + maxMs;
     let last = sig();
     let since = Date.now();
     for (;;) {
-      await sleep(100);
+      await sleep(50);
       const now = sig();
       if (now !== last) { last = now; since = Date.now(); }
       if (Date.now() - since >= quietMs) return last;
@@ -184,7 +185,9 @@
     const editorType = one('input[name="editor_type"]') || one('input#editor_type');
     if (!editorType || editorType.value !== 'quick') { fail('editor mode'); return; }
     const boxSig = () => JSON.stringify([readLog(), guarded()]);
-    if ((await settle(boxSig, 1000, 10000)) === null) { fail('log box moving'); return; }
+    // Both answers are in by now, so only the page's own drawing is left to wait out. A value that still changes
+    // later is caught before Save (moved()) and by the app's check of the save against Backloggd's data.
+    if ((await settle(boxSig, 500, 10000)) === null) { fail('log box moving'); return; }
     const log = readLog();
     const before = guarded();
     // The playthrough's "Sync sessions" box, which the run may tick itself (see below).
@@ -312,7 +315,7 @@
       const s = await settle(calSig, quiet, 15000);
       return s !== null && shownMonth() === target;
     };
-    if (!(await calm(1500))) { fail('calendar loading'); return; }
+    if (!(await calm(1000))) { fail('calendar loading'); return; }
     const sessions = () => {
       const cell = dayCell();
       if (!cell) return null;
@@ -389,7 +392,8 @@
     const dialogFields = () => [...document.querySelectorAll('#playthrough-modal input, #playthrough-modal textarea, #playthrough-modal select')]
       .filter((el) => !skipType(el));
     const dialogSig = () => JSON.stringify(dialogFields().map((el) => [el.id || el.name, fieldValue(el)]));
-    if ((await settle(dialogSig, 1000, 8000)) === null || !dialog()) { fail('session dialog moving'); return; }
+    // The dialog's answer is in (counted above); the app checks the save against that answer too.
+    if ((await settle(dialogSig, 500, 8000)) === null || !dialog()) { fail('session dialog moving'); return; }
     if ((window.__dateModalLoaded || 0) - loadedBefore !== 1) { fail('session dialog loaded twice'); return; }
     const hours = q('#play_date_hours');
     const minutes = q('#play_date_minutes');
