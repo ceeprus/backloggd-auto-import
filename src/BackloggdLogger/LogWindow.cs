@@ -228,7 +228,7 @@ sealed partial class LogWindow : ThemedWindow
             Log.Write("errors", "log window init failed: " + ex);
             if (IsDisposed) return;
             _loading.Message = "Couldn't start the browser view.";
-            ShowInitFailed();
+            ShowInitFailed(ex);
         }
     }
 
@@ -301,11 +301,30 @@ sealed partial class LogWindow : ThemedWindow
         }
     }
 
+    // A browser process the previous app left behind (an update restart) can hold the profile for a moment:
+    // try a few times before giving up. A missing runtime fails at once.
+    internal static async Task StartBrowserAsync(WebView2 web)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                var env = await CoreWebView2Environment.CreateAsync(null, Paths.WebViewData);
+                await web.EnsureCoreWebView2Async(env);
+                return;
+            }
+            catch (Exception ex) when (attempt < 3 && ex is not WebView2RuntimeNotFoundException && !web.IsDisposed)
+            {
+                Log.Write("errors", $"browser view start try {attempt} failed, retrying: {ex.Message}");
+                await Task.Delay(2000);
+            }
+        }
+    }
+
     async Task InitAsync()
     {
-        var env = await CoreWebView2Environment.CreateAsync(null, Paths.WebViewData);
+        await StartBrowserAsync(_web);
         Mark("environment");
-        await _web.EnsureCoreWebView2Async(env);
         Mark("view");
         var core = _web.CoreWebView2;
         // The log box is opened as soon as the page's DOM is ready, not after every image and
@@ -613,11 +632,12 @@ sealed partial class LogWindow : ThemedWindow
         return Uri.TryCreate(src, UriKind.Absolute, out var u) ? (u.AbsolutePath.EndsWith('/') ? u.AbsolutePath : u.AbsolutePath + "/") : null;
     }
 
-    void ShowInitFailed()
+    void ShowInitFailed(Exception ex)
     {
         _initFailed = true;
-        ShowBar(InitFailed, retry: true);
-        _getWebView.Visible = true;
+        var missing = ex is WebView2RuntimeNotFoundException;
+        ShowBar(missing ? InitFailed : $"Couldn't start the browser view ({ex.GetType().Name}: {ex.Message}). Details in %APPDATA%\\BackloggdLogger\\logs\\errors.log.", retry: true);
+        _getWebView.Visible = missing;
         _barButtons.Controls.SetChildIndex(_getWebView, 0);
     }
 

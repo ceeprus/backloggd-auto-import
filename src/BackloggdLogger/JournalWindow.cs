@@ -339,8 +339,7 @@ sealed class JournalWindow : Form
     {
         _web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Theme.Surface, TabStop = false };
         Controls.Add(_web);
-        var env = await CoreWebView2Environment.CreateAsync(null, Paths.WebViewData);
-        await _web.EnsureCoreWebView2Async(env);
+        await LogWindow.StartBrowserAsync(_web);
         Apply(_web.CoreWebView2.CookieManager, saved);
         return true;
     }
@@ -376,8 +375,7 @@ sealed class JournalWindow : Form
     {
         _web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Theme.Surface, TabStop = false };
         Controls.Add(_web);
-        var env = await CoreWebView2Environment.CreateAsync(null, Paths.WebViewData);
-        await _web.EnsureCoreWebView2Async(env);
+        await LogWindow.StartBrowserAsync(_web);
         // The browser view is up, and no cookie has been touched yet.
         try { BrowserReady?.Invoke(); }
         catch (Exception ex) { _notes.Add("browser ready: " + ex.Message); }
@@ -402,7 +400,7 @@ sealed class JournalWindow : Form
         // Every request from every source (service and shared workers too). A runtime that can't
         // filter them all doesn't run the journal at all: there is no partial fallback.
         core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
-        _refusal = env.CreateWebResourceResponse(null, 409, "Conflict", "Content-Type: text/plain");
+        _refusal = core.Environment.CreateWebResourceResponse(null, 409, "Conflict", "Content-Type: text/plain");
         core.WebResourceRequested += OnRequest;
         // A crashed or exited browser process ends the run; a save that went out keeps its total.
         core.ProcessFailed += (_, e) =>
