@@ -301,10 +301,42 @@ sealed partial class LogWindow : ThemedWindow
         }
     }
 
+    static bool _loaderSet;
+
+    // The single-file exe extracts WebView2Loader.dll to %TEMP%\.net once and never again; temp
+    // cleaners (Storage Sense) delete it there and every browser view then fails with
+    // "Dll was not found". Keep our own copy in the data folder and load it from there.
+    static void UseOwnLoader()
+    {
+        if (_loaderSet) return;
+        try
+        {
+            using var s = typeof(LogWindow).Assembly.GetManifestResourceStream("BackloggdLogger.WebView2Loader.dll")!;
+            var bytes = new byte[s.Length];
+            s.ReadExactly(bytes);
+            var dir = Path.Combine(Paths.Root, "bin");
+            var path = Path.Combine(dir, "WebView2Loader.dll");
+            if (!File.Exists(path) || !File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes))
+            {
+                Directory.CreateDirectory(dir);
+                File.WriteAllBytes(path + ".tmp", bytes);
+                File.Move(path + ".tmp", path, overwrite: true);
+            }
+            CoreWebView2Environment.SetLoaderDllFolderPath(dir);
+            _loaderSet = true;
+        }
+        catch (Exception ex)
+        {
+            // The extracted copy still works while a cleaner has not removed it.
+            Log.Write("errors", "own WebView2 loader copy failed, using the bundled one: " + ex.Message);
+        }
+    }
+
     // A browser process the previous app left behind (an update restart) can hold the profile for a moment:
     // try a few times before giving up. A missing runtime fails at once.
     internal static async Task StartBrowserAsync(WebView2 web)
     {
+        UseOwnLoader();
         for (var attempt = 1; ; attempt++)
         {
             try

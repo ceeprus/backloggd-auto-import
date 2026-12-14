@@ -19,12 +19,13 @@
     <ProjectReference Include="..\BackloggdLogger.Core\BackloggdLogger.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" GeneratePathProperty="true" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="prefill.js" />
     <EmbeddedResource Include="match.js" />
     <EmbeddedResource Include="journal.js" />
+    <EmbeddedResource Include="$(PkgMicrosoft_Web_WebView2)\runtimes\win-x64\native\WebView2Loader.dll" LogicalName="BackloggdLogger.WebView2Loader.dll" />
     <EmbeddedResource Include="Assets/app.ico" LogicalName="BackloggdLogger.Assets.app.ico" />
     <EmbeddedResource Include="Assets/avatar.png" LogicalName="BackloggdLogger.Assets.avatar.png" />
   </ItemGroup>
