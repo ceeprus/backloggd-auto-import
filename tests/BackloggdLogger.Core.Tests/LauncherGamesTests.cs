@@ -123,8 +123,6 @@ public class LauncherGamesTests
     public void An_Epic_game_without_a_display_name_is_named_after_its_folder() =>
         Assert.Equal("Control", LauncherGames.Epic(With(EpicItem, "DisplayName", "\"\""), Exists)!.Name);
 
-    // GOG
-
     static Dictionary<string, string?> Gog(params (string Key, string? Value)[] values) => values.ToDictionary(v => v.Key, v => v.Value);
 
     static readonly Dictionary<string, string?> Witcher = Gog(
@@ -178,8 +176,6 @@ public class LauncherGamesTests
     public void A_GOG_game_without_a_name_is_named_after_its_exe() =>
         Assert.Equal("FEZ", LauncherGames.Gog("1", Gog(("exe", @"D:\GOG Games\Fez\FEZ.exe")), Exists)!.Name);
 
-    // Which of them count as running
-
     static readonly LauncherGame Control = new("epic:Calluna", "Control", ControlExe);
     static readonly LauncherGame Fez = new("gog:1", "FEZ", @"D:\GOG Games\Fez\FEZ.exe");
 
@@ -213,7 +209,6 @@ public class LauncherGamesTests
         var running = Paths(ControlExe, Fez.ExePath);
         Assert.Equal(new[] { Fez }, LauncherGames.Running(new[] { Control, Fez }, running, @"d:\epic games\control"));
         Assert.Equal(new[] { Fez }, LauncherGames.Running(new[] { Control, Fez }, running, @"D:\Epic Games\Control\"));
-        // A folder that only starts with the same letters is another game's.
         Assert.Equal(new[] { Control, Fez }, LauncherGames.Running(new[] { Control, Fez }, running, @"D:\Epic Games\Cont"));
     }
 

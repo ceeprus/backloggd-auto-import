@@ -1,7 +1,5 @@
 namespace BackloggdLogger.Core;
 
-// Ad and tracking hosts the app's Backloggd window answers with an empty 403. A host is blocked
-// when it is a listed host or a subdomain of one; a host the log box needs never is.
 public static class AdHosts
 {
     public static IReadOnlyList<string> Blocked { get; } = new[]
@@ -45,7 +43,6 @@ public static class AdHosts
         "carbonads.net",
     };
 
-    // Backloggd, its CDN, the cover images and Cloudflare's challenge pages.
     public static IReadOnlyList<string> Needed { get; } = new[]
     {
         "backloggd.com",
@@ -82,7 +79,6 @@ public static class AdHosts
         ".prosper-adframe",
     };
 
-    // Hides the slots blocked ads leave empty; nothing of Backloggd's own UI.
     public static string SlotCss => string.Join(", ", SlotSelectors) + " { display: none !important; }";
 
     static bool Under(string host, string domain) =>

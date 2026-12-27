@@ -9,8 +9,6 @@ public interface IPrompter
     void NotifyQueued(GameRecord g);
 }
 
-// Every request comes from a popup button the user clicked, so the window opens now, even while
-// a game runs (one window at a time; a second request waits for the open one to close).
 public interface ILogOpener
 {
     void Open(LogRequest request);
@@ -20,12 +18,8 @@ public sealed class Coordinator(AppState state, Action save, IPrompter prompter,
 {
     DateTime Now() => now?.Invoke() ?? DateTime.Now;
 
-    // Raised with the game's id after its record changed, so open windows show the new values. It comes after the
-    // question or log request went out and a throwing handler is skipped, so neither is ever lost.
     public event Action<string>? Changed;
 
-    // Raised with the game's id when it may have play time to add to the journal: a session ended,
-    // or a save made the game one that is logged on Backloggd.
     public event Action<string>? JournalDue;
 
     void Raise(string id) => Raise(Changed, id);
@@ -40,7 +34,6 @@ public sealed class Coordinator(AppState state, Action save, IPrompter prompter,
         }
     }
 
-    // The record for id, created or renamed when needed; changed is true when it was.
     GameRecord Ensure(string id, Func<string, string> nameOf, out bool changed)
     {
         changed = false;
@@ -64,8 +57,6 @@ public sealed class Coordinator(AppState state, Action save, IPrompter prompter,
         return g;
     }
 
-    // Adds a record for each running known emulator that has none; any existing record (treated
-    // as one game, Never, renamed) is left as the user set it.
     public void DetectEmulators(IEnumerable<string> exePaths)
     {
         if (!state.Settings.DetectEmulators) return;
@@ -87,7 +78,6 @@ public sealed class Coordinator(AppState state, Action save, IPrompter prompter,
     {
         var g = Ensure(e.GameId, nameOf, out var changed);
         var journal = false;
-        // An emulator's games are asked about one by one; the emulator itself never is.
         if (g.IsEmulator)
         {
             if (changed) Raise(g.Id);
@@ -104,8 +94,7 @@ public sealed class Coordinator(AppState state, Action save, IPrompter prompter,
                         save();
                         changed = true;
                     }
-                    // Always ask at start: a loading game often reports a busy screen. A popup that times out unseen
-                    // gives the question back (PromptAnswer.Unseen), so it is asked again when the game closes.
+                    // Always ask at start: a loading game often reports a busy screen.
                     if (PromptPolicy.OnStart(g, state.PromptsPaused, state.Settings.AskOnStart) == StartPrompt.AskAdd)
                     {
                         prompter.AskStart(g, s.StartedAt);
@@ -146,10 +135,8 @@ public sealed class Coordinator(AppState state, Action save, IPrompter prompter,
     public void Answer(string gameId, PromptAnswer answer, DateOnly sessionStart)
     {
         if (!state.Games.TryGetValue(gameId, out var g)) return;
-        // A later Skip or Never ask again replaces a Mark as choice still waiting to be saved.
         if (answer is PromptAnswer.Skip or PromptAnswer.Never) g.DropPick();
         var request = Actions.Apply(g, answer, sessionStart, today());
-        // A game set to Never takes its missed popups with it.
         state.PruneMissed(Now());
         save();
         try
@@ -169,7 +156,6 @@ public sealed class Coordinator(AppState state, Action save, IPrompter prompter,
     public void Saved(string gameId, string? status, bool playingOn)
     {
         if (!state.Games.TryGetValue(gameId, out var g)) return;
-        // The user saved the log themselves: a waiting Mark as choice must not overwrite it.
         g.DropPick();
         Actions.OnSavedState(g, status, playingOn);
         save();

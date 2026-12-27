@@ -11,7 +11,6 @@ interface ISteamSource
     uint RunningAppId();
     string? AppName(uint appId);
 
-    // The folder the Steam app is installed in (steamapps\common\<dir>), when it can be read.
     string? InstallFolder(uint appId) => null;
 }
 
@@ -19,11 +18,8 @@ interface IProcessSource
 {
     IReadOnlySet<string> RunningExePaths(IEnumerable<string> trackedPaths);
 
-    // The full paths of running processes whose exe name is a known emulator (EmulatorTitles.Detect).
     IReadOnlyList<string> RunningKnownEmulators();
 
-    // The titles of the visible top-level windows of every running process of these exes, keyed
-    // by the lowercased exe path. Exes that aren't running have no entry.
     IReadOnlyDictionary<string, IReadOnlyList<string>> WindowTitles(IEnumerable<string> exePaths);
 }
 
@@ -65,7 +61,6 @@ sealed class RegistrySteamSource : ISteamSource
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { folder = null; }
-        // Not found is kept too, like a found folder, so a game without one isn't looked up on every poll.
         _folders[appId] = folder;
         return folder;
     }
@@ -103,10 +98,8 @@ sealed class WindowsProcessSource : IProcessSource
     public IReadOnlySet<string> RunningExePaths(IEnumerable<string> trackedPaths) =>
         Running(trackedPaths).Values.ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-    // Whether a process name is a known emulator's, worked out once per name.
     readonly Dictionary<string, bool> _isEmulator = new(StringComparer.Ordinal);
 
-    // Names are compared first; the full path is read only for a match.
     public IReadOnlyList<string> RunningKnownEmulators()
     {
         var found = new List<string>();
@@ -120,7 +113,6 @@ sealed class WindowsProcessSource : IProcessSource
         return found;
     }
 
-    // One window walk per poll, and only while one of the exes runs.
     public IReadOnlyDictionary<string, IReadOnlyList<string>> WindowTitles(IEnumerable<string> exePaths)
     {
         var byPid = Running(exePaths);
@@ -133,13 +125,9 @@ sealed class WindowsProcessSource : IProcessSource
         return titles;
     }
 
-    // Running processes of these exes: process id to lowercased exe path. A process that exits
-    // or can't be opened while it is read is skipped.
     static Dictionary<int, string> Running(IEnumerable<string> paths)
     {
         var running = new Dictionary<int, string>();
-        // One walk over the processes however many exes are looked for (every installed Epic and
-        // GOG game is): names are compared first, and the full path is read only for a match.
         var byName = paths.ToLookup(p => Path.GetFileNameWithoutExtension(p), StringComparer.OrdinalIgnoreCase);
         if (byName.Count == 0) return running;
         foreach (var p in ProcessList.Get())
@@ -157,8 +145,6 @@ sealed class WindowsProcessSource : IProcessSource
 // the kernel a walk over every thread of every process (10+ ms on a busy PC). Here the first call walks all
 // processes once and keeps a handle to each; later calls ask the kernel only for the processes created since
 // (new ones join the end of its list, after the last one seen) and see exits by waiting on the held handles.
-// One update serves every check of the same poll: a list under half a second old is reused, which is shorter
-// than the 1 s minimum poll, so each poll still sees a fresh one.
 static class ProcessList
 {
     sealed record Entry(IntPtr Handle, bool Waitable, int Id, string Name, string Path);
@@ -170,8 +156,7 @@ static class ProcessList
     static List<(int Id, string Name)>? _list;
     static long _takenAt;
 
-    // Benchmark hook (tools/Bench): the next Get updates the list, as the next poll would.
-    internal static void Reset() => _takenAt = Environment.TickCount64 - 500;
+    internal static void ExpireForBenchmark() => _takenAt = Environment.TickCount64 - 500;
 
     public static List<(int Id, string Name)> Get()
     {
@@ -189,7 +174,6 @@ static class ProcessList
             }
             catch (Exception ex)
             {
-                // Can't be followed this way on this PC: every later call lists processes the .NET way.
                 _broken = true;
                 Log.Write("errors", "process list: " + ex.Message);
                 return _list = Fallback();
@@ -197,7 +181,6 @@ static class ProcessList
         }
     }
 
-    // The full exe path of a process in the list, without opening it again.
     public static string? PathOf(int pid)
     {
         lock (Gate) return !_broken && Live.TryGetValue(pid, out var e) ? e.Path : ProcessPaths.Get(pid);
@@ -272,7 +255,6 @@ static class ProcessList
         }
     }
 
-    // Ended processes leave the list and their handles are closed, which also frees the process for the system.
     static bool DropExited()
     {
         var gone = new List<Entry>();
@@ -324,10 +306,12 @@ static class ProcessList
     [DllImport("kernel32.dll")]
     static extern bool DuplicateHandle(IntPtr sourceProcess, IntPtr source, IntPtr targetProcess, out IntPtr target, uint access, bool inherit, uint options);
 
+    const uint DuplicateSameAccess = 2;
+
     static bool DuplicateQuery(IntPtr h, out IntPtr copy)
     {
         var self = GetCurrentProcess();
-        return DuplicateHandle(self, h, self, out copy, 0, false, 2 /* DUPLICATE_SAME_ACCESS */);
+        return DuplicateHandle(self, h, self, out copy, 0, false, DuplicateSameAccess);
     }
 }
 
@@ -407,7 +391,6 @@ static class ProcessPaths
         finally { CloseHandle(h); }
     }
 
-    // The full exe path of an open process handle.
     public static string? Of(IntPtr h)
     {
         var sb = new StringBuilder(1024);
@@ -421,8 +404,9 @@ static class Fullscreen
     [DllImport("shell32.dll")]
     static extern int SHQueryUserNotificationState(out int state);
 
-    // 2 = QUNS_BUSY, 3 = QUNS_RUNNING_D3D_FULL_SCREEN, 4 = QUNS_PRESENTATION_MODE, 7 = QUNS_APP
-    public static bool IsBusy() => SHQueryUserNotificationState(out var s) == 0 && (s is 2 or 3 or 4 or 7);
+    const int QunsBusy = 2, QunsRunningD3dFullScreen = 3, QunsPresentationMode = 4, QunsApp = 7;
+
+    public static bool IsBusy() => SHQueryUserNotificationState(out var s) == 0 && (s is QunsBusy or QunsRunningD3dFullScreen or QunsPresentationMode or QunsApp);
 
     [StructLayout(LayoutKind.Sequential)]
     struct RECT { public int Left, Top, Right, Bottom; }
@@ -451,8 +435,6 @@ static class Fullscreen
     const int GWL_STYLE = -16;
     const int WS_CAPTION = 0x00C00000;
 
-    // A window in front that covers its whole monitor without a title bar (a borderless game, a fullscreen video).
-    // The desktop, the taskbar and a maximized window don't count.
     public static bool ForegroundCoversMonitor()
     {
         var w = GetForegroundWindow();

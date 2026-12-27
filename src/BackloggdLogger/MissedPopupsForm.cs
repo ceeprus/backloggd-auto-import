@@ -2,8 +2,6 @@ using BackloggdLogger.Core;
 
 namespace BackloggdLogger;
 
-// The popups that went away unanswered, newest first. Built from the Tracked games parts, and it follows the
-// queue while open.
 sealed class MissedPopupsForm : ThemedWindow
 {
     internal const string EmptyText = "Nothing missed.";
@@ -25,7 +23,6 @@ sealed class MissedPopupsForm : ThemedWindow
     readonly GameIcons _icons = new();
     readonly ListTip _tip;
     readonly ThemedMenu _rowMenu = new();
-    // "5 min ago" grows old while the window is open.
     readonly System.Windows.Forms.Timer _clock = new() { Interval = 30_000 };
     int _hot = -1;
 
@@ -166,8 +163,6 @@ sealed class MissedPopupsForm : ThemedWindow
         base.OnFormClosed(e);
     }
 
-    // Row menu
-
     internal ThemedMenu RowMenu => _rowMenu;
 
     void BuildRowMenu()
@@ -189,7 +184,6 @@ sealed class MissedPopupsForm : ThemedWindow
         };
     }
 
-    // A right-click selects the row under it first; the keyboard opens the menu at the selected row.
     void ShowRowMenu(Point? at)
     {
         // The key and the WM_CONTEXTMENU it also makes would otherwise open it twice.
@@ -215,9 +209,6 @@ sealed class MissedPopupsForm : ThemedWindow
         _rowMenu.Show(_list, new Point(cell.X, row.Bounds.Bottom));
     }
 
-    // Rows
-
-    // A notice about the app itself has no game: the row carries the app's name and avatar.
     string GameName(MissedPopup m) =>
         m.GameId is { } id && _state.Games.TryGetValue(id, out var g) ? g.DisplayName : AppName;
 
@@ -326,8 +317,6 @@ sealed class MissedPopupsForm : ThemedWindow
 
     int _gameWidth, _whatWidth, _whenWidth;
 
-    // When is as wide as its widest text ("Yesterday 21:40"), so it is never cut; measured again
-    // whenever the rows, their texts or the DPI change.
     // The list adds one pixel under the image, so 31 gives the 32 px row.
     Size RowImage() => new(1, Px(Theme.RowHeight) - 1);
 
@@ -364,7 +353,6 @@ sealed class MissedPopupsForm : ThemedWindow
         return (tips.Count == 0 ? null : string.Join(Environment.NewLine, tips), new Point(TextRect(CellRect(item, (int)Column.Game), (int)Column.Game).X, item.Bounds.Bottom));
     }
 
-    // A cell cut short shows its full text.
     internal string? TipFor(ListViewItem item, int col) =>
         col > 0 && col < item.SubItems.Count && Truncated(item, col) ? item.SubItems[col].Text : null;
 
@@ -438,7 +426,6 @@ sealed class MissedPopupsForm : ThemedWindow
         TextRenderer.DrawText(g, e.SubItem.Text, Theme.Body, TextRect(cell, e.ColumnIndex), color, CellFlags);
     }
 
-    // The 20 px icon sits where the first column's text would start, centred in the 32 px row.
     internal Rectangle IconRect(Rectangle cell)
     {
         var s = Px(Theme.IconSize);

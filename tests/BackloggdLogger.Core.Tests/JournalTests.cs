@@ -26,8 +26,6 @@ public class JournalTests : IDisposable
         return (state, new JournalScheduler(state, () => saves++), () => saves);
     }
 
-    // Play days
-
     [Fact]
     public void Play_for_the_journal_is_pending_until_sent()
     {
@@ -81,8 +79,6 @@ public class JournalTests : IDisposable
         Assert.False(Journal.Eligible(g));
     }
 
-    // Upgrade from a file written before the journal existed
-
     [Fact]
     public void Play_recorded_before_the_feature_is_never_sent_and_the_switch_turns_on()
     {
@@ -117,8 +113,6 @@ public class JournalTests : IDisposable
         Assert.False(again.Settings.AutoAddJournalTime);
     }
 
-    // Retry after a build that fixes journal runs
-
     [Fact]
     public void Given_up_days_get_their_tries_back_once_after_an_upgrade()
     {
@@ -134,14 +128,11 @@ public class JournalTests : IDisposable
         var state = store.Load();
         var d = state.Games["steam:1"].Sessions;
         Assert.Equal(Journal.FormatVersion, state.JournalVersion);
-        // A day with nothing pending keeps its count; pending days start over with what was sent kept.
         Assert.Equal((60, 1), (d[0].PushedMinutes, d[0].JournalTries));
         Assert.Equal((30, 0, 60, false), (d[1].PushedMinutes, d[1].JournalTries, d[1].ToldMinutes, d[1].GaveUp));
-        // A day with an unconfirmed save keeps its count: its notice asked the user to check it.
         Assert.Equal((0, 2, true, (int?)345, 45), (d[2].PushedMinutes, d[2].JournalTries, d[2].UnsupportedOnce, d[2].TriedTotal, d[2].TriedMinutes));
         Assert.Equal(2, state.Games["steam:1"].PendingJournal.Count);
 
-        // Once: tries after the upgrade count again, and the version is stored.
         d[1].JournalTries = 3;
         store.Save(state);
         var again = new StateStore(StatePath).Load();
@@ -209,8 +200,6 @@ public class JournalTests : IDisposable
         Assert.Equal((50, 50, 0), (d[0].PushedMinutes, d[0].SentMinutes, d[0].JournalTries));
         Assert.Equal((0, 2, 400, 70), (d[1].PushedMinutes, d[1].JournalTries, d[1].TriedTotal, d[1].TriedMinutes));
     }
-
-    // The scheduler
 
     [Fact]
     public void Nothing_runs_until_kicked()
@@ -626,8 +615,6 @@ public class JournalTests : IDisposable
         Assert.False(run.TakeMessage());
     }
 
-    // The session an unconfirmed save was for
-
     [Fact]
     public void An_unconfirmed_save_remembers_its_session_and_the_rerun_carries_it()
     {
@@ -645,7 +632,6 @@ public class JournalTests : IDisposable
         Assert.False(rerun.TriedSessionChanged("17557166"));
         Assert.True(rerun.TriedSessionChanged("17557200"));
         Assert.True(rerun.TriedSessionChanged(null));
-        // Confirmed: forgotten with the total.
         s.Finish(rerun, JournalOutcome.Already);
         Assert.Null(g.Sessions[0].TriedSession);
     }
@@ -685,8 +671,6 @@ public class JournalTests : IDisposable
         Assert.Equal(((int?)330, "77"), (g.Sessions[0].TriedTotal, g.Sessions[0].TriedSession));
     }
 
-    // One unconfirmed day at a time
-
     [Fact]
     public void While_a_day_waits_for_its_save_to_be_confirmed_only_that_day_runs_for_the_game()
     {
@@ -701,12 +685,10 @@ public class JournalTests : IDisposable
         var first = s.Next(Clear)!;
         Assert.Equal(D1, first.Date);
         s.Finish(first, JournalOutcome.Failed("save response", 400));
-        // The same pass: D2 of this game waits; the other game goes on.
         var next = s.Next(Clear)!;
         Assert.Equal((other.Id, D2), (next.GameId, next.Date));
         s.Finish(next, JournalOutcome.Saved(15));
         Assert.Null(s.Next(Clear));
-        // Next pass: only the unconfirmed day, until it is settled.
         s.Kick();
         var again = s.Next(Clear)!;
         Assert.Equal((D1, (int?)400), (again.Date, again.Already));
@@ -714,16 +696,14 @@ public class JournalTests : IDisposable
         Assert.Equal(D2, s.Next(Clear)!.Date);
     }
 
-    // Time typed in by hand after a notice
-
     [Theory]
-    [InlineData(88, 88, 88, false, true, 0)]     // told 88, the session holds 88: there, nothing played since
-    [InlineData(88, 108, 88, false, true, 20)]   // 20 played since the notice: only those go in
-    [InlineData(88, 108, 150, false, true, 20)]  // the session holds more than told: still only the 20
-    [InlineData(88, 88, 87, false, false, 88)]   // one short of the told time: adds all pending
-    [InlineData(88, 88, 30, false, false, 88)]   // the told time isn't there: adds all pending
-    [InlineData(0, 88, 88, false, false, 88)]    // never told: adds onto the session as always
-    [InlineData(88, 88, 0, true, false, 88)]     // the day had no session: a new one gets it all
+    [InlineData(88, 88, 88, false, true, 0)]
+    [InlineData(88, 108, 88, false, true, 20)]
+    [InlineData(88, 108, 150, false, true, 20)]
+    [InlineData(88, 88, 87, false, false, 88)]
+    [InlineData(88, 88, 30, false, false, 88)]
+    [InlineData(0, 88, 88, false, false, 88)]
+    [InlineData(88, 88, 0, true, false, 88)]
     public void After_a_notice_the_told_part_is_checked_against_the_session(int told, int add, int session, bool newSession, bool there, int adds)
     {
         var job = new JournalJob(Id, "hades", D2, add, null, Told: told);
@@ -748,11 +728,9 @@ public class JournalTests : IDisposable
         Assert.False(s.Finish(job, JournalOutcome.Covered(88, 88)));
         Assert.Empty(g.PendingJournal);
         Assert.Equal((88, 0, 0), (g.Sessions[0].PushedMinutes, g.Sessions[0].ToldMinutes, g.Sessions[0].JournalTries));
-        // Typed in by the user, not sent by the app.
         Assert.Equal(0, g.SentJournalMinutes);
         Assert.Equal("already there after a notice (session 88m, told 88m)", JournalOutcome.Covered(88, 88).Step);
 
-        // Later play that day is an ordinary job again.
         g.AddPlay(D2, 20, forJournal: true);
         var next = s.Next(Clear)!;
         Assert.Equal((20, 0), (next.Add, next.Told));
@@ -788,8 +766,6 @@ public class JournalTests : IDisposable
         s.Finish(job, JournalOutcome.Saved(118));
         Assert.Equal((88, 0, 88), (g.Sessions[0].PushedMinutes, g.Sessions[0].ToldMinutes, g.SentJournalMinutes));
     }
-
-    // Notices
 
     [Fact]
     public void Given_up_days_are_told_once_per_game_and_again_after_more_play()
@@ -877,8 +853,6 @@ public class JournalTests : IDisposable
         state.Games.Clear();
         Assert.False(s.Finish(job, JournalOutcome.Saved(1)));
     }
-
-    // The script's message
 
     [Fact]
     public void Script_message_ready()

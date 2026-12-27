@@ -7,8 +7,6 @@ public class JournalRequestTests
 {
     static readonly DateOnly Day = new(2026, 11, 8);
 
-    // The save, held against a real one
-
     // A real save captured on 2026-11-09 (blocked in the page, nothing sent), with ids anonymized and
     // the session changed from 5h to 6h 35m: the entry's time and the played totals rise by 95m.
     internal const string CapturedSave =
@@ -73,7 +71,6 @@ public class JournalRequestTests
     [Fact]
     public void The_captured_save_for_5h_to_6h35m_goes_out()
     {
-        // game_id, 24 playthrough keys, 11 date entry keys (no tags), 15 log keys, modal_type.
         Assert.Equal(1 + 24 + 11 + 15 + 1, Captured().Count);
         Assert.Null(Check(Captured()));
     }
@@ -120,7 +117,6 @@ public class JournalRequestTests
     {
         var noSync = LoadedData.Replace("\"sync_sessions\":true", "\"sync_sessions\":false");
         var manualLog = LoadedData.Replace("\"time_source\":1", "\"time_source\":0");
-        // The body's switches must equal the log data too, so they follow it.
         var body = With("playthroughs[0][sync_sessions]", "false");
         Assert.Equal("request playthroughs[0]: hours_played 13/35 sent, 12/0 loaded, expected 720m", Check(body, Expect(data: noSync)));
         Assert.Equal("request log: total_hours 13/35 sent, 12/0 loaded, expected 720m", Check(With("log[time_source]", "0"), Expect(data: manualLog)));
@@ -139,7 +135,7 @@ public class JournalRequestTests
         var t = Armed();
         Assert.False(t.Request("POST", SaveUrl, Raw(CapturedSave.Replace("%5Bhours%5D=6", "%5Bhours%5D=9"))).Allow);
         Assert.Null(new JournalRun().Close(JournalOutcome.Failed("refused"), t, 395).Target);
-        t.MaybeSent = true;
+        t.SaveMayHaveGoneOut = true;
         Assert.Equal(JournalOutcome.Failed("refused", 395), new JournalRun().Close(JournalOutcome.Failed("refused"), t, 395));
         var sent = Armed();
         Assert.True(sent.Request("POST", SaveUrl, Raw(CapturedSave)).Allow);
@@ -198,8 +194,6 @@ public class JournalRequestTests
     {
         Assert.Equal(why, Check(Without(key)));
     }
-
-    // Tags, as a list, the session's own
 
     static string Tagged(string tags) => LoadedData.Replace("\"tags\":[]", "\"tags\":" + tags);
 
@@ -293,7 +287,6 @@ public class JournalRequestTests
         Assert.Equal("request dates: start_date \"Nov 1\", dialog had \"\"", Check(With("dates[901][0][start_date]", "Nov 1")));
     }
 
-
     [Fact]
     public void The_entry_must_sit_under_the_playthrough_that_holds_the_session()
     {
@@ -383,8 +376,6 @@ public class JournalRequestTests
         Assert.Contains("differs from the log data", Check(With(key, value)));
     }
 
-    // The log box must be a real, loaded log
-
     [Theory]
     [InlineData(GameStatus.Finished, "completed", "completed", null)]
     [InlineData(GameStatus.Dropped, "shelved", "shelved", null)]
@@ -403,8 +394,6 @@ public class JournalRequestTests
         else Assert.Contains(why, step);
         Assert.Null(JournalRequest.LogFits(GameStatus.Dropped, new Dictionary<string, string?>(), null));
     }
-
-    // Played totals in any format the page writes
 
     static List<KeyValuePair<string, string>> Totals(string ph, string pm, string lh, string lm) => Captured().Select(x => x.Key switch
     {
@@ -447,8 +436,6 @@ public class JournalRequestTests
         Assert.Equal(why, Check(Totals(ph, pm, lh, lm)));
     }
 
-    // The editor mode cookie
-
     [Theory]
     [InlineData("full", true, true, "full")]
     [InlineData(null, true, true, null)]
@@ -459,8 +446,6 @@ public class JournalRequestTests
     {
         Assert.Equal((sw, restore, value), JournalEditorMode.Plan(existing));
     }
-
-    // The save's answer
 
     [Theory]
     [InlineData(200, "application/json", """{"id":5}""", false, null)]
@@ -482,8 +467,6 @@ public class JournalRequestTests
         if (why is null) Assert.Null(step);
         else Assert.Contains(why, step);
     }
-
-    // Bodies and dates
 
     [Fact]
     public void Bodies_parse_as_urlencoded_only()
@@ -559,8 +542,6 @@ public class JournalRequestTests
         Assert.Null(JournalRequest.ParseDay(s, Day));
     }
 
-    // The session dialog's request
-
     static List<KeyValuePair<string, string>> Form(params (string K, string V)[] fields) => fields.Select(f => new KeyValuePair<string, string>(f.K, f.V)).ToList();
 
     static List<KeyValuePair<string, string>> Dialog(string start = "Nov 8", string end = "Nov 8", string hours = "5", string minutes = "0", string id = "77") =>
@@ -612,8 +593,6 @@ public class JournalRequestTests
     {
         Assert.Equal(new JournalCommitResult(pressed, step), JournalCommitResult.Parse(json));
     }
-
-    // The traffic filter
 
     const string SaveUrl = "https://backloggd.com/api/user/1/log/4242";
     const string DialogUrl = "https://backloggd.com/open-date-modal/";
@@ -755,7 +734,7 @@ public class JournalRequestTests
     public void Nothing_goes_out_once_the_run_is_over()
     {
         var t = Armed();
-        t.Closed = true;
+        t.RunOver = true;
         Assert.False(t.Request("POST", SaveUrl, Raw(CapturedSave)).Allow);
         Assert.False(t.SaveSent);
         Assert.True(t.Request("GET", "https://backloggd.com/", NoBody).Allow);
@@ -828,8 +807,6 @@ public class JournalRequestTests
         Assert.True(t.SignInSeen);
     }
 
-    // A new session for an empty day
-
     static readonly DateOnly Nov9 = new(2026, 11, 9);
 
     // The dialog request for the session the page made by a select on Nov 9: its negative id, the day
@@ -843,7 +820,6 @@ public class JournalRequestTests
     static JournalExpect NewExpect(JournalDialog? dialog = null, string data = LoadedData, string? playthrough = "901") =>
         new("4242", Nov9, 0, 95, dialog ?? Made, false, JournalLogData.Parse(data), Cover, playthrough);
 
-    // The captured save, but with the new session's entry for Nov 9 (1h 35m) in place of the Nov 8 one.
     static List<KeyValuePair<string, string>> NewSave() => Captured().Select(x => x.Key switch
     {
         "dates[901][0][id]" => new KeyValuePair<string, string>(x.Key, "-2"),
@@ -882,7 +858,6 @@ public class JournalRequestTests
     [InlineData("finish_date", "2026-11-09")]
     public void A_new_session_carries_nothing_but_its_day_and_time(string field, string value)
     {
-        // Even when the dialog request agreed, a new session may not carry it.
         var dialog = new JournalDialog("-2", new Dictionary<string, string?>(Made.Values) { [field] = value });
         Assert.Equal($"request dates: new session {field}", JournalRequest.CheckSave(NewWith($"dates[901][0][{field}]", value), NewExpect(dialog)));
     }
@@ -1000,7 +975,6 @@ public class JournalRequestTests
     static JournalExpect NewPlaythroughExpect(string data = StatusOnlyData, bool syncTurnedOn = true) =>
         new("191435", Nov17, 0, 14, MadeNov17, false, JournalLogData.Parse(data), "209141", "-1", syncTurnedOn);
 
-    // The captured save with Sync sessions ticked, plus one field set (added when the capture lacks it).
     static List<KeyValuePair<string, string>> NewPlaythroughFields(string? key = null, string? value = null, string sync = "true")
     {
         var f = JournalRequest.ParseBody("application/x-www-form-urlencoded; charset=UTF-8", Encoding.UTF8.GetBytes(NewPlaythroughSave))!
@@ -1020,7 +994,6 @@ public class JournalRequestTests
         // Time Played as the page may send it once synced: empty, 0, or the session's 14m.
         Assert.Null(JournalRequest.CheckSave(NewPlaythroughFields("playthroughs[0][mins_played]", "14"), NewPlaythroughExpect()));
         Assert.Null(JournalRequest.CheckSave(NewPlaythroughFields("playthroughs[0][hours_played]", "0"), NewPlaythroughExpect()));
-        // Not ticked: sent off, as captured.
         Assert.Null(JournalRequest.CheckSave(NewPlaythroughFields(sync: "false"), NewPlaythroughExpect(syncTurnedOn: false)));
     }
 
@@ -1043,9 +1016,6 @@ public class JournalRequestTests
         Assert.Contains(why, JournalRequest.CheckSave(NewPlaythroughFields(key, value), NewPlaythroughExpect()));
     }
 
-    // Sync sessions turned on by the run
-
-    // The log data with Sync sessions off for playthrough 901 (its one session holds 5h).
     static readonly string SyncOff = LoadedData.Replace("\"sync_sessions\":true", "\"sync_sessions\":false");
 
     static JournalExpect SyncExpect(bool turnedOn = true) => Expect(data: SyncOff) with { SyncTurnedOn = turnedOn };
@@ -1060,7 +1030,7 @@ public class JournalRequestTests
     [Theory]
     [InlineData("12", "0")]   // the page left Time Played as loaded; the site works it out
     [InlineData("12", "")]    // the same amount with an empty field (live: a new log sent both empty for 0/0)
-    [InlineData("6", "35")]   // the sum of the sessions (5h) plus the 95m added
+    [InlineData("6", "35")]
     [InlineData("6", "35.3")]
     public void Sync_sessions_turned_on_takes_time_played_as_loaded_or_the_sum_of_sessions(string hours, string minutes)
     {
@@ -1077,13 +1047,9 @@ public class JournalRequestTests
     [Fact]
     public void Sync_sessions_may_go_from_off_to_on_only_when_the_run_ticked_it()
     {
-        // Ticked by the run: off in the data, on in the save.
         Assert.Null(Check(SyncSave("6", "35"), SyncExpect()));
-        // Not reported: the change is refused like any other.
         Assert.Contains("sync_sessions]: differs from the log data", Check(SyncSave("12", "0"), SyncExpect(turnedOn: false)));
-        // Reported, but the save keeps it off.
         Assert.Contains("[sync_sessions]: false sent, false loaded", Check(With("playthroughs[0][sync_sessions]", "false"), SyncExpect()));
-        // Reported, but it was already on in the data.
         Assert.Contains("[sync_sessions]: true sent, true loaded", Check(Captured(), Expect() with { SyncTurnedOn = true }));
     }
 
@@ -1111,9 +1077,6 @@ public class JournalRequestTests
         Assert.Null(JournalLogData.Parse(LoadedData.Replace("\"hours\":5", "\"hours\":\"five\""))!.SessionSum("901"));
     }
 
-    // A session from an earlier day that covers the day
-
-    // Session 77 runs Nov 7 to Nov 8 (range_end_date Nov 9, exclusive); the day is Nov 8.
     static readonly string Spanning = LoadedData.Replace("\"range_start_date\":\"2026-11-08\"", "\"range_start_date\":\"2026-11-07\"");
 
     static readonly JournalDialog SpanDialog = new("77", new Dictionary<string, string?>(Session.Values) { ["start"] = "Nov 7", ["end"] = "Nov 8" });
@@ -1124,9 +1087,7 @@ public class JournalRequestTests
     public void A_session_from_an_earlier_day_covering_the_day_takes_the_time()
     {
         Assert.Null(Check(SpanSave(), Expect(data: Spanning) with { Dialog = SpanDialog, Continued = true }));
-        // Without the continued mode the start must be the day itself.
         Assert.Equal("request dates: day", Check(SpanSave(), Expect(data: Spanning) with { Dialog = SpanDialog }));
-        // Its start must stay its own.
         Assert.Equal("request dates: day", Check(Captured(), Expect(data: Spanning) with { Dialog = SpanDialog, Continued = true }));
     }
 

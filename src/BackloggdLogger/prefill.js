@@ -15,7 +15,6 @@
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const visible = (el) => !!el && (el.offsetParent !== null || el.getClientRects().length > 0);
-  // Polls every 50 ms: each step goes on as soon as the page is ready for it.
   const waitFor = async (fn, ms = 6000) => {
     const end = Date.now() + ms;
     for (;;) {

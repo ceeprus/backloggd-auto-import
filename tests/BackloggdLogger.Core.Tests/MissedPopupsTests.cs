@@ -264,8 +264,6 @@ public class MissedPopupsTests : IDisposable
     [InlineData(12, "Missed popups (12)...")]
     public void The_menu_item_shows_the_count_above_zero(int count, string want) => Assert.Equal(want, Format.MissedMenu(count));
 
-    // Status column default
-
     [Fact]
     public void The_Status_column_is_hidden_until_the_user_shows_it()
     {

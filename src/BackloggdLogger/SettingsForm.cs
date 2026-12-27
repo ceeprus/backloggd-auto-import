@@ -6,8 +6,6 @@ sealed record SettingsChoice(AppSettings Settings, bool PromptsPaused, bool Star
 
 sealed class SettingsForm : ThemedWindow
 {
-    // The unit after the input ("seconds") is where an invalid value's fix is written, so the
-    // window keeps one height.
     sealed class NumberRow(SettingRange range, ThemedInput input, Label unit)
     {
         public SettingRange Range { get; } = range;
@@ -213,7 +211,6 @@ sealed class SettingsForm : ThemedWindow
     public const string RepoUrl = "https://github.com/ceeprus/backloggd-auto-import";
     public const string XUrl = "https://x.com/Ceeprus";
 
-    // Name and version with the links on the left, the app's picture on the right.
     static TableLayoutPanel About()
     {
         var about = new TableLayoutPanel

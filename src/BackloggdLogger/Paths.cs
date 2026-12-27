@@ -33,7 +33,6 @@ static class StorageCaps
 
     static Task? _clean;
 
-    // True once the clean-up at startup is over, so nothing else uses the browser profile meanwhile.
     public static bool Finished => _clean?.IsCompleted ?? false;
 
     public static void Start() => _clean = Task.Run(() =>

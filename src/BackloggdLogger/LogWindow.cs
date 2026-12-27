@@ -150,7 +150,6 @@ sealed partial class LogWindow : ThemedWindow
     const int CandidateWaitMs = 8000;
     bool _using;
 
-    // Time since the window was made, for the step timings written to prefill.log.
     readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
     readonly List<string> _marks = new();
     string? _loggingLabel;
@@ -220,7 +219,6 @@ sealed partial class LogWindow : ThemedWindow
                     _loading.Message = "";
                     _loading.Visible = true;
                 }
-                // A failure after the browser view was set up only needs the page again.
                 if (_web.CoreWebView2 is null)
                 {
                     _ = SafeInitAsync();
@@ -306,7 +304,6 @@ sealed partial class LogWindow : ThemedWindow
 
     int SearchTimeLeft() => SearchBudgetMs - (int)_searchClock.ElapsedMilliseconds;
 
-    // The title the search match found for slug ("Hollow Knight (2017)"), or null.
     string? MatchLabel(string slug) => slug == _matchSlug ? Label(_matchTitle, _matchYear) : null;
 
     internal static string? Label(string? title, string? year)
@@ -342,7 +339,6 @@ sealed partial class LogWindow : ThemedWindow
         return m.Success ? Label(m.Groups[1].Value, m.Groups[2].Value) : null;
     }
 
-    // The title of the game page that is open now, or null when it can't be read.
     async Task<string?> PageTitleAsync()
     {
         try
@@ -389,7 +385,6 @@ sealed partial class LogWindow : ThemedWindow
         }
         catch (Exception ex)
         {
-            // The extracted copy still works while a cleaner has not removed it.
             Log.Write("errors", "own WebView2 loader copy failed, using the bundled one: " + ex.Message);
         }
     }
@@ -458,8 +453,6 @@ sealed partial class LogWindow : ThemedWindow
         core.Navigate(TargetUrl());
     }
 
-    // Set before the window is shown, from the Block ads setting; a change applies to the next
-    // window. Off: nothing is blocked or hidden, and prefill.log gets no "blocked" line.
     internal bool BlockAds;
 
     AdBlock? _ads;
@@ -545,7 +538,6 @@ sealed partial class LogWindow : ThemedWindow
             _prefilled = true;
             var label = MatchLabel(slug) ?? await PageTitleAsync();
             if (IsDisposed) return;
-            // A game matched before titles were kept gets its title now.
             if (store || (label is not null && slug == _game.Slug && _game.BackloggdTitle is null)) _slugFound(slug, label);
             _loggingLabel = label ?? (slug == _game.Slug ? _game.BackloggdTitle : null) ?? slug;
             ShowBar(OpeningText);

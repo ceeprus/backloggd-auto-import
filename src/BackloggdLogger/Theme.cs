@@ -371,12 +371,9 @@ sealed class ThemedButton : Button
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool AlwaysShowFocusWhenFocused { get; set; }
 
-    // Space between the text and the button's edge at 96 DPI (12 in windows).
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public int SidePadding { get; init; } = Theme.ButtonPadding;
 
-    // Other texts the button shows at times: it is as wide as the widest, so changing the text
-    // never moves the buttons beside it.
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public string[] SizeTexts { get; init; } = Array.Empty<string>();
 
@@ -502,7 +499,6 @@ sealed class ThemedInput : Control
 
     bool _invalid;
 
-    // An invalid value gets a danger edge; the message under the field says what to type.
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool Invalid
     {
@@ -510,11 +506,9 @@ sealed class ThemedInput : Control
         set { if (_invalid == value) return; _invalid = value; Invalidate(); }
     }
 
-    // A fixed width at 96 DPI (scaled when measured), or 0 to take the width the layout offers.
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public int FixedWidth { get; set; }
 
-    // Set for a number: up and down arrows at the right edge, and the Up and Down keys, call it with +1 or -1.
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public Action<int>? Step { get; set; }
 
@@ -908,7 +902,6 @@ class ThemedWindow : Form
         root.RowStyles[^1] = new RowStyle(SizeType.Absolute, Theme.FocusPad + Theme.RowHeight + Theme.S3);
     }
 
-    // A window's header is its heading alone; a dialog's heading has its message under it, 4 below.
     protected static Label Heading(string text, int bottom = Theme.S1) => new ThemedLabel(text, Theme.Title, Theme.Text)
     {
         Margin = new Padding(Theme.FocusPad, 0, Theme.FocusPad, bottom),
@@ -935,7 +928,6 @@ class ThemedWindow : Form
             Margin = new Padding(0, Theme.S3 - Theme.FocusPad, 0, 0),
             Padding = new Padding(0),
         };
-        // Laid out right to left, but Tab goes left to right as the buttons read.
         for (var i = 0; i < rightToLeft.Length; i++)
         {
             rightToLeft[i].Margin = new Padding(i == rightToLeft.Length - 1 ? 0 : Theme.S2 - Theme.FocusPad * 2, 0, 0, 0);
@@ -982,7 +974,6 @@ sealed class ThemedMenu : ContextMenuStrip
         }
     }
 
-    // A submenu in the same colors, corners and renderer as the menu.
     public static ToolStripMenuItem Submenu(string text)
     {
         var item = new ToolStripMenuItem(text) { DropDown = new ThemedDropDown() };
@@ -1011,7 +1002,6 @@ sealed class ThemedDropDown : ToolStripDropDownMenu
     }
 }
 
-// A menu item for a destructive action: its text is danger, as on a Danger button.
 sealed class DangerMenuItem(string text) : ToolStripMenuItem(text);
 
 sealed class DarkMenuColors : ProfessionalColorTable
@@ -1169,7 +1159,6 @@ sealed class ThemedCheck : CheckBox
     bool _hot;
     bool _pressed;
 
-    // The focus ring shows from the start on the control a window opens with, not only after a key.
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool AlwaysShowFocusWhenFocused { get; set; }
 

@@ -5,10 +5,8 @@ using Microsoft.Win32;
 
 namespace BackloggdLogger;
 
-// Anything that fails is null, and the row draws the placeholder.
 sealed partial class GameIcons : IDisposable
 {
-    // The test harness points this at a Steam folder of its own; the app reads Steam's path from the registry.
     internal static string? SteamRootOverride { get; set; }
 
     readonly Dictionary<string, Image?> _cache = new();
@@ -18,7 +16,6 @@ sealed partial class GameIcons : IDisposable
     [GeneratedRegex("^[0-9a-f]{40}\\.jpg$", RegexOptions.IgnoreCase)]
     private static partial Regex HashedIcon();
 
-    // Helpers that ship next to a game's exe and are never the game itself.
     static readonly string[] NotTheGame = { "unins", "crash", "unitycrashhandler", "launcher", "setup", "vc_redist", "dxsetup", "ue4prereq" };
 
     public Image? For(GameRecord g, int px = Theme.IconSize)
@@ -31,7 +28,6 @@ sealed partial class GameIcons : IDisposable
         return image;
     }
 
-    // An icon by exe path alone (the window picker has no game record yet), cached per path.
     public Image? ForExe(string exePath, int px = Theme.IconSize)
     {
         var key = $"exe:{exePath.ToLowerInvariant()}|{px}";
@@ -130,7 +126,6 @@ sealed partial class GameIcons : IDisposable
         return File.Exists(old) ? Picture(old) : null;
     }
 
-    // The installed game's main exe: the largest exe in its install folder that isn't a helper.
     string? SteamExe(uint appId)
     {
         if (SteamRoot() is not { } root) return null;

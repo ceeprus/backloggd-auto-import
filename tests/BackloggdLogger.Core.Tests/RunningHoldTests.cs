@@ -47,8 +47,6 @@ public class RunningHoldTests
         Assert.False(_h.Update(false, T0.AddSeconds(10), Ten));
     }
 
-    // Every allowed poll and wait: the game counts as running until it has been missed on as many
-    // polls as a session needs to stop and the wait has passed.
     [Theory]
     [InlineData(1, 0)]
     [InlineData(1, 10)]

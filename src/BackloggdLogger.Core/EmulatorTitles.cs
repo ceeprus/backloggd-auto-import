@@ -4,11 +4,10 @@ namespace BackloggdLogger.Core;
 
 public enum EmulatorKind { Dolphin, Pcsx2, DuckStation, Rpcs3, Ryujinx, Cemu, Ppsspp, RetroArch, Generic }
 
-// One record of a game seen in an emulator's window title.
 public sealed record EmulatorTitle(string Title, string? Name, string? Id);
 
 // An emulator runs many games and names the current one in its window title. Formats differ per emulator and
-// version, so each parser returns null for anything that names no game (a version, a renderer, FPS, a bare ID).
+// version.
 public static partial class EmulatorTitles
 {
     public static EmulatorKind? Detect(string exeFileName)
@@ -38,8 +37,6 @@ public static partial class EmulatorTitles
     public static EmulatorKind KindOf(GameRecord emulator) =>
         emulator.EmulatorKindOverride ?? Detect(Path.GetFileName(emulator.ExePath ?? "")) ?? EmulatorKind.Generic;
 
-    // The record keeps a choice only when it differs from what the exe name says, so a later
-    // change to Detect still applies to exes the user never toggled.
     public static void SetEmulator(GameRecord g, bool on)
     {
         var byName = Detect(Path.GetFileName(g.ExePath ?? "")) is not null;
@@ -76,8 +73,6 @@ public static partial class EmulatorTitles
         if (kind == EmulatorKind.Generic && name.Count(char.IsLetter) < 3) return null;
         return name;
     }
-
-    // Per emulator
 
     static string? Dolphin(string t, string[] names)
     {
@@ -148,8 +143,6 @@ public static partial class EmulatorTitles
         return keep.Count == 0 ? null : string.Join(" - ", keep);
     }
 
-    // Shared
-
     static readonly string[] Emulators = { "Dolphin", "PCSX2", "DuckStation", "RPCS3", "Ryujinx", "Cemu", "PPSSPP", "RetroArch" };
 
     static string[] OwnNames(EmulatorKind kind, string? exeName)
@@ -177,8 +170,6 @@ public static partial class EmulatorTitles
     static bool StartsWithName(string t, string name) =>
         t.StartsWith(name, StringComparison.OrdinalIgnoreCase) && (t.Length == name.Length || !char.IsLetter(t[name.Length]));
 
-    // The text left after a leading emulator or exe name, or null when the segment is only that
-    // name (with a version or nothing after it).
     static string? StripName(string s, string[] names)
     {
         foreach (var n in names)
@@ -261,11 +252,9 @@ public static partial class EmulatorTitles
     [GeneratedRegex(@"(?i)^(?:(?:v?\d+(?:[.\-_]\d+)*[a-z]?|[0-9a-f]{7,40}|nightly|canary|alpha|beta|dev|stable|release|preview|rc\d*|git|master|ldn[\d.]*)[\s\-]*)+$")]
     private static partial Regex Version();
 
-    // FPS, speed, frame time or percent fragments.
     [GeneratedRegex(@"(?i)\b(?:fps|vps)\b|\d\s*%|\b\d+(?:\.\d+)?\s*ms\b|\b(?:speed|slot|frames?|cpu|gpu|ee|gs|vu|ui)\s*:\s*[\d.]|\blimiter\s*:")]
     private static partial Regex Stats();
 
-    // Only renderer and CPU backend words: "Vulkan", "Direct3D 11", "JIT64 DC", "HLE".
     [GeneratedRegex(@"(?i)^(?:(?:jit(?:64|arm64)?|cached interpreter|interpreter|hle|lle|dc|sc|vulkan|opengl(?:\s*es)?|direct3d\s*\d*|d3d\s*\d*|dx\s*\d+|metal|software(?:\s+renderer)?|null)\s*)+$")]
     private static partial Regex Renderer();
 
@@ -280,8 +269,6 @@ public static partial class EmulatorTitles
     private static partial Regex TrailingGroup();
 }
 
-// Raw window titles already written to emulators.log this run. Titles that differ only in their
-// numbers (an FPS counter) count as one, and each emulator logs a bounded number of them.
 public sealed partial class SeenTitles
 {
     public const int MaxPerEmulator = 200;

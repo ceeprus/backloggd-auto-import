@@ -2,8 +2,6 @@ using System.Text.RegularExpressions;
 
 namespace BackloggdLogger.Core;
 
-// What the user picked under Mark as on the close popup: a played status and the shelf toggles they
-// touched (null: not touched).
 public sealed record StatusPick(PlayedStatus? Status, bool? Playing, bool? Backlog, bool? Wishlist)
 {
     public bool Empty => Status is null && Playing is null && Backlog is null && Wishlist is null;
@@ -11,7 +9,6 @@ public sealed record StatusPick(PlayedStatus? Status, bool? Playing, bool? Backl
     // The status as Backloggd names it in input#status and log[status].
     public string? StatusValue => Status?.ToString().ToLowerInvariant();
 
-    // "Shelved, Backlog on" in the order the popup shows them.
     public string Describe()
     {
         var parts = new List<string>();
@@ -22,7 +19,6 @@ public sealed record StatusPick(PlayedStatus? Status, bool? Playing, bool? Backl
         return string.Join(", ", parts);
     }
 
-    // The body of the notice after a save: "Saved as Shelved." or "Saved: Shelved, Backlog on."
     public string SavedBody() =>
         Status is { } s && Playing is null && Backlog is null && Wishlist is null ? $"Saved as {s}." : $"Saved: {Describe()}.";
 
@@ -35,18 +31,12 @@ public sealed record StatusPick(PlayedStatus? Status, bool? Playing, bool? Backl
 
 public sealed record StatusJob(string GameId, string Slug, StatusPick Pick);
 
-// What became of a Mark as choice when the popup went away.
 public enum PickKept { Nothing, Queued, NoMatch }
 
-// After a status save run: tell the user it was saved, or that the app gave up on it; Expired: it
-// waited more than a day and wasn't saved.
 public enum StatusNotice { None, Saved, GaveUp, Expired }
 
-// Mark as choices wait here to be saved, one per game; a newer one replaces an older one not yet sent. A pass
-// tries each once; three failures give up and the user is told.
 public sealed class StatusSaves(AppState state, Action save, Func<DateTime>? clock = null)
 {
-    // How long a choice may wait to be saved.
     public static readonly TimeSpan MaxAge = TimeSpan.FromHours(24);
 
     DateTime Now => (clock ?? (() => DateTime.Now))();
@@ -75,8 +65,6 @@ public sealed class StatusSaves(AppState state, Action save, Func<DateTime>? clo
         return Journal.IsSlug(g.Slug) ? PickKept.Queued : PickKept.NoMatch;
     }
 
-    // Choices older than a day aren't saved: the app gives up on them (Open log still has them).
-    // Returns the games to tell, once each.
     public IReadOnlyList<GameRecord> Expire()
     {
         var now = Now;
@@ -91,7 +79,6 @@ public sealed class StatusSaves(AppState state, Action save, Func<DateTime>? clo
     public StatusJob? Next(JournalGate gate)
     {
         if (!Due || gate.Blocked) return null;
-        // A game set to Never asks for nothing, saves nothing.
         var never = state.Games.Values.Where(g => g.Status == GameStatus.Never && g.PendingPick is not null).ToList();
         foreach (var n in never) n.DropPick();
         if (never.Count > 0) save();
@@ -111,7 +98,6 @@ public sealed class StatusSaves(AppState state, Action save, Func<DateTime>? clo
     public StatusNotice Finish(StatusJob job, JournalOutcome outcome)
     {
         if (!state.Games.TryGetValue(job.GameId, out var g)) return StatusNotice.None;
-        // A newer choice came in during the run: it is tried next, and this run's end doesn't count against it.
         var replaced = g.PendingPick != job.Pick;
         var notice = StatusNotice.None;
         switch (outcome.Kind)
@@ -149,7 +135,6 @@ public sealed class StatusSaves(AppState state, Action save, Func<DateTime>? clo
         return notice;
     }
 
-    // The user takes the choice into the log box themselves (Open log on the give-up notice).
     public StatusPick? TakeOver(string gameId)
     {
         if (!state.Games.TryGetValue(gameId, out var g) || g.PendingPick is not { } pick) return null;
@@ -159,13 +144,10 @@ public sealed class StatusSaves(AppState state, Action save, Func<DateTime>? clo
     }
 }
 
-// The owner's game-log-editor-mode cookie as it was before a run switched it: none (Existed false),
-// or its value and attributes, to put back exactly.
 public sealed record EditorCookieSaved(bool Existed, string? Value = null, string? Domain = null, string? Path = null,
     DateTime? Expires = null, string? SameSite = null, bool Secure = false, bool HttpOnly = false);
 
-// The one Mark as save a run may send. NewLog: the game has no log and the save creates it; LoadedStatus: what
-// #status showed when the box loaded (a new log keeps it when no status was picked).
+// Backloggd keeps the status its box loaded with (LoadedStatus) for a new log when no status was picked.
 public sealed record StatusExpect(string GameId, StatusPick Pick, JournalLogData? Data, string? CoverId = null, bool NewLog = false, string? LoadedStatus = null);
 
 public static partial class JournalRequest
@@ -173,8 +155,6 @@ public static partial class JournalRequest
     [GeneratedRegex(@"^dates\[")]
     private static partial Regex AnyDateKey();
 
-    // A Mark as save: no journal dates, every value as loaded except log[status] and the picked toggles, and
-    // log[is_play], which may only become true when a status was picked. Returns why it must not go out.
     public static string? CheckStatusSave(List<KeyValuePair<string, string>>? fields, StatusExpect x)
     {
         if (fields is null) return "request body unreadable";
@@ -261,7 +241,6 @@ public static partial class JournalRequest
         ["review_spoilers"] = ["false"], ["is_master"] = ["false"], ["is_replay"] = ["false"],
     };
 
-    // Null when a new playthrough's field is sent as the page makes it; otherwise the values it may have.
     static string[]? NewPlaythroughExpected(string key, string sent)
     {
         var want = NewPlaythroughValues.TryGetValue(key, out var w) ? w : [""];

@@ -32,7 +32,6 @@ public class CoordinatorTests
     int _saves;
     readonly Coordinator _c;
 
-
     static readonly DateTime Now = new(2026, 11, 8, 21, 15, 0);
 
     public CoordinatorTests() => _c = new Coordinator(_state, () => _saves++, _p, _o, () => Today, () => Now);
@@ -721,8 +720,6 @@ public class CoordinatorTests
         Stop();
         Assert.Contains($"status:{Id}", _p.Calls);
     }
-
-    // A Mark as choice still waiting is dropped when the user says something newer
 
     GameRecord WithPick()
     {

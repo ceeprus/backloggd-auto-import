@@ -7,7 +7,6 @@ public class MarkAsChoiceTests
     static readonly DateOnly Today = new(2026, 11, 8);
     static GameRecord G() => new() { Id = "steam:1", DisplayName = "FEZ", Status = GameStatus.Playing };
 
-    // What the close popup hands on (PromptPopup.Selection, then Coordinator.MarkAs).
     static LogRequest Request(MarkAsChoice c) =>
         Actions.MarkAs(G(), c.Status, c.Sent(Shelf.Playing), c.Sent(Shelf.Backlog), c.Sent(Shelf.Wishlist), Today);
 

@@ -4,7 +4,6 @@ public abstract record SessionEvent(string GameId);
 public sealed record GameStarted(string GameId, DateTime StartedAt) : SessionEvent(GameId);
 public sealed record GameStopped(string GameId, DateTime StartedAt, TimeSpan Duration) : SessionEvent(GameId);
 
-// A session still running, as the save file keeps it (UTC), so one the app never saw end is not lost.
 public sealed record LiveSession(string GameId, DateTime Start, DateTime LastSeen);
 
 public sealed class SessionTracker
@@ -18,7 +17,6 @@ public sealed class SessionTracker
         public DateTime Start;
         public DateTime LastSeen;
         public int Absent;
-        // The user removed the game while it ran: the session goes on quietly and ends with no event.
         public bool Forgotten;
     }
 
@@ -26,7 +24,6 @@ public sealed class SessionTracker
 
     public TimeSpan MinSession { get; set; } = DefaultMinSession;
 
-    // A game gone for less than this is still the same session, so a crash and relaunch is one session.
     public TimeSpan RestartGrace { get; set; } = TimeSpan.Zero;
 
     public IReadOnlyList<SessionEvent> Poll(IReadOnlySet<string> running, DateTime now)
@@ -68,8 +65,6 @@ public sealed class SessionTracker
 
     public IReadOnlyList<LiveSession> Snapshot() => _live.Where(kv => !kv.Value.Forgotten).Select(kv => new LiveSession(kv.Key, kv.Value.Start, kv.Value.LastSeen)).ToList();
 
-    // Sessions the save file still held at start: the app was killed (forced restart, crash, power cut) while
-    // they ran. One seen within MaxPollGap may still run, so the next poll continues or ends it; older ones end now.
     public IReadOnlyList<SessionEvent> Resume(IEnumerable<LiveSession> left, DateTime now)
     {
         var events = new List<SessionEvent>();
@@ -82,7 +77,6 @@ public sealed class SessionTracker
         return events;
     }
 
-    // The app is closing: every game still running ends at its last sighting.
     public IReadOnlyList<SessionEvent> StopAll()
     {
         var events = new List<SessionEvent>();
@@ -91,7 +85,6 @@ public sealed class SessionTracker
         return events;
     }
 
-    // Told about a session that ended under MinSession, which is not recorded.
     public Action<string, DateTime, TimeSpan>? Dropped { get; set; }
 
     void AddStopIfLongEnough(List<SessionEvent> events, string id, Live s)
@@ -103,8 +96,6 @@ public sealed class SessionTracker
     }
 }
 
-// Whether a game counts as running for app-opened windows: while one is seen, through a one-poll flicker, and
-// for the wait after the last sighting. Both must pass, so no setting lets a window open over a game.
 public sealed class RunningHold
 {
     DateTime? _lastSeen;

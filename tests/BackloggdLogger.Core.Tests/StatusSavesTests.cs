@@ -21,8 +21,6 @@ public class StatusSavesTests
 
     static readonly StatusPick Shelved = new(PlayedStatus.Shelved, null, null, null);
 
-    // The choice and its words
-
     [Fact]
     public void A_choice_reads_as_the_popup_shows_it()
     {
@@ -45,8 +43,6 @@ public class StatusSavesTests
         Assert.Equal("Tessela closed, 1m", Format.Closed("Tessela", TimeSpan.FromSeconds(60)));
         Assert.Equal("0m", Format.Minutes(0));
     }
-
-    // The queue
 
     [Fact]
     public void A_choice_for_a_matched_game_is_queued_and_saved_by_the_next_run()
@@ -201,8 +197,6 @@ public class StatusSavesTests
         finally { Directory.Delete(dir, true); }
     }
 
-    // Stale choices
-
     [Fact]
     public void A_choice_older_than_a_day_expires_once_and_open_log_still_has_it()
     {
@@ -260,12 +254,8 @@ public class StatusSavesTests
         finally { Directory.Delete(dir, true); }
     }
 
-    // The save check
-
     static readonly JournalLogData Data = JournalLogData.Parse(JournalRequestTests.LoadedData)!;
 
-    // The captured save, as a Mark as save would send it: no journal dates, totals as loaded,
-    // and the log's status set to the pick.
     static List<KeyValuePair<string, string>> StatusSave(params (string Key, string Value)[] changes)
     {
         var f = JournalRequest.ParseBody("application/x-www-form-urlencoded", Encoding.UTF8.GetBytes(JournalRequestTests.CapturedSave))!
@@ -322,10 +312,8 @@ public class StatusSavesTests
     [Fact]
     public void Played_can_only_be_set_by_a_status_and_only_to_true()
     {
-        // Only a toggle picked: "played" stays as loaded.
         Assert.Equal("request log[is_play]: true sent, false loaded",
             JournalRequest.CheckStatusSave(StatusSave(("log[is_play]", "true"), ("log[is_backlog]", "true")), Expect(new StatusPick(null, null, true, null))));
-        // A status picked: "played" may go to true, never back to false from true.
         var playedLoaded = JournalLogData.Parse(JournalRequestTests.LoadedData.Replace("\"is_play\":false", "\"is_play\":true"))!;
         Assert.Equal("request log[is_play]: false sent, true loaded",
             JournalRequest.CheckStatusSave(StatusSave(("log[status]", "shelved"), ("log[is_play]", "false")), Expect() with { Data = playedLoaded }));

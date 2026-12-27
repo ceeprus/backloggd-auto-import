@@ -16,7 +16,6 @@ public static class Releases
         return latest > new Version(current.Major, current.Minor, Math.Max(0, current.Build)) ? latest : null;
     }
 
-    // Only this repo's own release pages are opened; anything else falls back to the latest release page.
     public static string SafeUrl(string? url) =>
         url is not null && url.StartsWith("https://github.com/ceeprus/backloggd-auto-import/releases/", StringComparison.Ordinal) ? url : Page;
 
@@ -24,7 +23,6 @@ public static class Releases
 
     const string DownloadPrefix = "https://github.com/ceeprus/backloggd-auto-import/releases/download/";
 
-    // The release's exe and the SHA-256 GitHub reports for it. Null when either is missing or the link leaves this repo.
     public static (string Url, string Sha256)? ExeAsset(JsonElement release)
     {
         if (!release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array) return null;

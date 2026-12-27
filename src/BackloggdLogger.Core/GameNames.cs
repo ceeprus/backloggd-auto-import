@@ -24,8 +24,6 @@ public static partial class GameNames
 
     static readonly HashSet<string> SmallWords = ["a", "an", "and", "as", "at", "for", "in", "of", "on", "or", "the", "to"];
 
-    // A readable stand-in for a game matched before its Backloggd title was stored: "the-legend-of-zelda--1"
-    // shows as "The Legend of Zelda" until the game's page is opened again and the real title is saved.
     public static string FromSlug(string slug)
     {
         var words = SlugCopy().Replace(slug, "").Split('-', StringSplitOptions.RemoveEmptyEntries);

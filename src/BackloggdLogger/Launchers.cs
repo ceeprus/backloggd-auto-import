@@ -5,12 +5,9 @@ namespace BackloggdLogger;
 
 interface ILauncherSource
 {
-    // The games the Epic Games Launcher, GOG Galaxy and Battle.net have installed whose exe is on disk.
     IReadOnlyList<LauncherGame> Installed();
 }
 
-// Reads the Epic manifests folder and GOG's registry keys. The list is kept ten minutes; a change in the manifests
-// folder, looked for every half minute, reads it again at once. Unreadable entries are skipped and logged once.
 sealed class InstalledLauncherGames : ILauncherSource
 {
     static readonly TimeSpan KeepFor = TimeSpan.FromMinutes(10);

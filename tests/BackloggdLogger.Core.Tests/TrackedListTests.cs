@@ -9,8 +9,6 @@ public class TrackedListTests : IDisposable
 
     public void Dispose() { if (Directory.Exists(_dir)) Directory.Delete(_dir, true); }
 
-    // AddedAt
-
     [Fact]
     public void A_new_record_has_no_added_date() => Assert.Equal(DateTime.MinValue, new GameRecord().AddedAt);
 
@@ -74,8 +72,6 @@ public class TrackedListTests : IDisposable
 
     [Fact]
     public void Added_is_blank_when_unknown() => Assert.Equal("", Format.Added(DateTime.MinValue, new DateTime(2026, 11, 9)));
-
-    // Tracked games view settings
 
     [Fact]
     public void Tracked_list_defaults_hide_emulators_show_every_column_but_Status_and_sort_by_added_newest_first()

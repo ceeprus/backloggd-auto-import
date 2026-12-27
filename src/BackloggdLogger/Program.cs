@@ -8,8 +8,7 @@ static class Program
     static void Main(string[] args)
     {
         using var mutex = new Mutex(true, "BackloggdLogger.SingleInstance", out var first);
-        // Right after an update the old copy may still be closing: wait for it instead of quitting.
-        if (!first && !(args.Contains(UpdatedArg) && WaitFor(mutex))) return;
+        if (!first && !(args.Contains(UpdatedArg) && WaitForOldCopyToExit(mutex))) return;
         SelfUpdate.CleanUp();
         ApplicationConfiguration.Initialize();
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
@@ -19,7 +18,7 @@ static class Program
         Application.Run(new TrayContext(updated: args.Contains(UpdatedArg)));
     }
 
-    static bool WaitFor(Mutex mutex)
+    static bool WaitForOldCopyToExit(Mutex mutex)
     {
         try { return mutex.WaitOne(TimeSpan.FromSeconds(30)); }
         catch (AbandonedMutexException) { return true; }

@@ -15,12 +15,10 @@ public sealed class StateStore(string path)
 
     public bool LoadFailed { get; private set; }
 
-    // Where an unreadable state file was moved, after a load that recovered from one.
     public string? BackupPath { get; private set; }
 
     public void MarkLoadFailed() => LoadFailed = true;
 
-    // Bytes, not text: the serializer reads UTF-8 directly, without a second copy of the file as a string.
     byte[] ReadWithRetry()
     {
         try { return File.ReadAllBytes(path); }
@@ -31,14 +29,11 @@ public sealed class StateStore(string path)
         }
     }
 
-    // A file saved as UTF-16 or UTF-32 (by hand, in an editor) starts with one of these byte order marks.
     static bool IsUtf8(byte[] bytes) => bytes is not ([0xFF, 0xFE, ..] or [0xFE, 0xFF, ..] or [0, 0, 0xFE, 0xFF, ..]);
 
-    // UTF-8 without its byte order mark, which File.ReadAllText used to drop.
     static ReadOnlySpan<byte> Utf8Span(byte[] bytes) =>
-        bytes.AsSpan().StartsWith("﻿"u8) ? bytes.AsSpan(3) : bytes;
+        bytes.AsSpan().StartsWith("\uFEFF"u8) ? bytes.AsSpan(3) : bytes;
 
-    // Read as File.ReadAllText reads it: the encoding its byte order mark names.
     static string Decoded(byte[] bytes)
     {
         using var reader = new StreamReader(new MemoryStream(bytes), System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
@@ -82,8 +77,6 @@ public sealed class StateStore(string path)
         }
     }
 
-    // Writes the state now and returns once it is on disk; throws when it isn't. A background write still waiting is
-    // dropped: it holds an older copy.
     public void Save(AppState state)
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(state, JsonOptions);
@@ -96,8 +89,6 @@ public sealed class StateStore(string path)
         Write(bytes, seq);
     }
 
-    // Copies the state now, on the caller's thread, and writes the copy to disk on a worker thread, so the caller
-    // doesn't wait for the disk. Copies made faster than the disk takes them are merged: only the newest is written.
     public void SaveInBackground(AppState state)
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(state, JsonOptions);
@@ -111,10 +102,8 @@ public sealed class StateStore(string path)
         }
     }
 
-    // A background write that failed; the next save tries again with the newest copy.
     public Action<Exception>? BackgroundFailed { get; set; }
 
-    // Waits until every background write has reached the disk (or failed), at most timeout.
     public bool Flush(TimeSpan? timeout = null)
     {
         var end = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(10));
@@ -166,7 +155,6 @@ public sealed class StateStore(string path)
         }
     }
 
-    // One write at a time, and never an older copy over a newer one.
     void Write(byte[] bytes, long seq)
     {
         lock (_disk)
@@ -187,8 +175,6 @@ public sealed class StateStore(string path)
     }
 }
 
-// Enums are written as names and read from a name or number; an unknown value reads as the default, so one bad
-// setting doesn't make the file unreadable. Nullable enums need their own converter to keep null as null.
 sealed class LenientEnumConverter : JsonConverterFactory
 {
     public override bool CanConvert(Type typeToConvert) => typeToConvert.IsEnum || Nullable.GetUnderlyingType(typeToConvert)?.IsEnum == true;
@@ -198,7 +184,6 @@ sealed class LenientEnumConverter : JsonConverterFactory
             ? (JsonConverter)Activator.CreateInstance(typeof(OfNullable<>).MakeGenericType(inner))!
             : (JsonConverter)Activator.CreateInstance(typeof(Of<>).MakeGenericType(typeToConvert))!;
 
-    // A [Flags] enum takes any combination of its named bits ("Icon, Source"); others only a named value.
     static bool Valid<T>(T v) where T : struct, Enum
     {
         if (!typeof(T).IsDefined(typeof(FlagsAttribute), false)) return Enum.IsDefined(v);
@@ -221,7 +206,6 @@ sealed class LenientEnumConverter : JsonConverterFactory
         }
     }
 
-    // A plain enum reads null (and anything it lacks) as its default.
     sealed class Of<T> : JsonConverter<T> where T : struct, Enum
     {
         public override bool HandleNull => true;
@@ -231,7 +215,6 @@ sealed class LenientEnumConverter : JsonConverterFactory
         public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options) => writer.WriteStringValue(value.ToString());
     }
 
-    // A nullable enum keeps null as null, and reads a value it lacks as null too.
     sealed class OfNullable<T> : JsonConverter<T?> where T : struct, Enum
     {
         public override bool HandleNull => true;

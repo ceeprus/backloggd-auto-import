@@ -4,8 +4,6 @@ using BackloggdLogger.Core;
 
 namespace BackloggdLogger;
 
-// Once per run, when the setting is on, no game is running and popups aren't paused, asks GitHub for the latest release
-// and announces a newer one once per version.
 sealed class UpdateCheck : IDisposable
 {
     const string Api = "https://api.github.com/repos/ceeprus/backloggd-auto-import/releases/latest";
@@ -43,7 +41,6 @@ sealed class UpdateCheck : IDisposable
         catch (Exception ex)
         {
             Log.Write("update", "check failed: " + ex.Message);
-            // Offline at boot, say: try again in an hour rather than never this run.
             _timer.Interval = 3_600_000;
             _timer.Start();
         }
@@ -74,9 +71,6 @@ sealed class UpdateCheck : IDisposable
     bool _waiting;
     bool _disposed;
 
-    // The user's own check from Settings: it runs whatever the setting, a running game or an
-    // earlier announcement say. The newer version, or null when this one is the latest; throws
-    // when GitHub can't be reached.
     public async Task<Version?> CheckNowAsync()
     {
         var (tag, url) = await LatestAsync();

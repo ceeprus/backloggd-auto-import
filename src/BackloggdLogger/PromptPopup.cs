@@ -8,7 +8,6 @@ namespace BackloggdLogger;
 
 sealed record MarkAsSelection(PlayedStatus? Status, bool? Playing, bool? Backlog, bool? Wishlist);
 
-// Every metric below is at 96 DPI and scaled by the popup's DeviceDpi (the popup has no AutoScale).
 sealed class PromptPopup : Form
 {
     public const int PopupWidth = 440;
@@ -78,7 +77,6 @@ sealed class PromptPopup : Form
 
     const uint SPI_GETCLIENTAREAANIMATION = 0x1042;
 
-    // Windows "Animation effects" (Accessibility > Visual effects). Off: popups fade but never slide or grow.
     static bool WindowsAnimates()
     {
         if (AnimatesOverride is { } fixedValue) return fixedValue();
@@ -86,17 +84,14 @@ sealed class PromptPopup : Form
         return !SystemParametersInfo(SPI_GETCLIENTAREAANIMATION, 0, ref on, 0) || on;
     }
 
-    // Placed popups in stack order from the corner, and popups waiting for room in arrival order.
     static readonly List<PromptPopup> Open = new();
     static readonly List<PromptPopup> Waiting = new();
     static long _arrivals;
 
-    // Lets the UI self-check lay the stack out in a screen of its choosing. Never set by the app.
     internal static Func<Rectangle>? WorkingAreaOverride;
 
     internal static Func<bool>? AnimatesOverride;
 
-    // The device name of the screen picked in Settings.
     internal static Func<string?>? ScreenName;
 
     static Rectangle WorkingArea => WorkingAreaOverride?.Invoke() ?? PickedScreen(ScreenName?.Invoke()).WorkingArea;
@@ -500,8 +495,6 @@ sealed class PromptPopup : Form
         if (_hovered)
         {
             _hovered = false;
-            // At least 3 s after the cursor leaves; the total grows with it, so the line goes on
-            // from the same width instead of jumping back.
             if (_remaining < ResumeMin && _remaining > TimeSpan.Zero)
             {
                 _total = TimeSpan.FromTicks((long)(_total.Ticks * (ResumeMin.TotalMilliseconds / _remaining.TotalMilliseconds)));
@@ -582,12 +575,8 @@ sealed class PromptPopup : Form
         BringBack(_corner);
     }
 
-    // The stack: popups of one corner sit in a column from it, 12 px apart, never overlapping or leaving the working
-    // area. For room, the oldest notices are dismissed first, then popups wait and come back in order.
-
     bool StacksUp => _corner == PopupCorner.BottomRight;
 
-    // The height the stack has to plan for: a popup that is growing counts at its final height.
     int PlannedHeight => _resize.Running ? Math.Max(Height, (int)_resize.To) : Height;
 
     int Room => WorkingArea.Height - 2 * Px(Gap);
@@ -656,8 +645,6 @@ sealed class PromptPopup : Form
             SetWindowPos(Handle, IntPtr.Zero, _final.X + _dx, CurrentY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
-    // Keeps the edge at the popup's corner still (bottom for bottom right, top for top right); the
-    // popups beyond it move with the growth.
     void SetHeight(int height)
     {
         if (height == Height || !IsHandleCreated || IsDisposed) return;
@@ -695,8 +682,6 @@ sealed class PromptPopup : Form
         Height = _collapsedHeight = MeasureHeight();
     }
 
-    // Puts the popup at the far end of its corner's column, dismissing the oldest notices when
-    // that is what it takes. False when even then there is no room.
     bool TryPlace()
     {
         while (true)
@@ -715,7 +700,6 @@ sealed class PromptPopup : Form
         }
     }
 
-    // Frees room for this popup to grow to target; returns the height it may grow to.
     int MakeRoom(int target)
     {
         var changed = false;
@@ -757,8 +741,6 @@ sealed class PromptPopup : Form
         Hide();
     }
 
-    // A waiting notice stays waiting while a question that arrived after it waits too: the question
-    // would dismiss it to make room the moment it came back, so it would only flash.
     static void BringBack(PopupCorner corner)
     {
         if (Open.Any(p => p._corner == corner && p._resize.Running && !p.IsDisposed)) return;
@@ -781,7 +763,6 @@ sealed class PromptPopup : Form
             w.Show();
             placed = true;
         }
-        // The questions are in: a skipped notice may come back now if there is room left.
         if (skipped && placed) BringBack(corner);
     }
 
@@ -815,7 +796,6 @@ sealed class PromptPopup : Form
         base.SetVisibleCore(value);
     }
 
-    // Closes every popup, waiting ones too. Used by the UI self-check between its sections.
     internal static void CloseAll()
     {
         foreach (var w in Waiting.ToList()) w.Dispose();
@@ -1196,7 +1176,6 @@ sealed class PromptPopup : Form
 
         const TextFormatFlags LabelFlags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter | TextFormatFlags.Left;
 
-        // Names are short and always drawn in full, measured against the room they really have.
         internal Rectangle NameRect(Graphics g, int i)
         {
             var r = ItemRect(i);
@@ -1386,7 +1365,6 @@ sealed class PromptPopup : Form
         if (disposing)
         {
             End(byUser: false);
-            // A held popup was shown once, so its keep-on-top timer still runs and would keep the form alive.
             _pump.Dispose();
             _keepOnTop.Dispose();
             _avatar?.Dispose();

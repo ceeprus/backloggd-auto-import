@@ -4,8 +4,6 @@ using Microsoft.Web.WebView2.Core;
 
 namespace BackloggdLogger;
 
-// Requests to the ad hosts get an empty 403; the filters let only those requests reach the handler,
-// so Backloggd's own requests never wait on it. Empty ad slots are hidden.
 sealed class AdBlock
 {
     public int Blocked { get; private set; }

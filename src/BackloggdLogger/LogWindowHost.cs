@@ -2,8 +2,6 @@ using BackloggdLogger.Core;
 
 namespace BackloggdLogger;
 
-// One Backloggd window at a time. A log request comes from a button the user clicked, so it opens at once; one
-// that arrives while a window is open waits, and the open window comes to front with a notice.
 sealed class LogWindowHost : ILogOpener, IDisposable
 {
     readonly AppState _state;
@@ -24,14 +22,12 @@ sealed class LogWindowHost : ILogOpener, IDisposable
     bool _openIsBrowse;
     Action? _nextUserWindow;
 
-    // How a new window is shown; the test harness records it instead, so WebView2 never starts there.
     internal Action<LogWindow> ShowWindow { get; set; } = w =>
     {
         w.Show();
         w.Activate();
     };
 
-    // SHQueryUserNotificationState; the test harness sets both answers.
     internal Func<bool> ScreenBusy { get; set; } = Fullscreen.IsBusy;
 
     public LogWindowHost(AppState state, Action save, Func<bool> anyGameRunning)
@@ -52,7 +48,6 @@ sealed class LogWindowHost : ILogOpener, IDisposable
         if (!_state.Games.ContainsKey(request.GameId)) return;
         if (OpenWindow is null)
         {
-            // This answer replaces one for the same game that is still waiting.
             var others = _queue.Where(q => q.GameId != request.GameId).ToList();
             _queue.Clear();
             foreach (var q in others) _queue.Enqueue(q);
@@ -110,8 +105,6 @@ sealed class LogWindowHost : ILogOpener, IDisposable
         w.Activate();
     }
 
-    // Requests that waited behind an open window open at once when the user closes it. A later retry from the
-    // timer is the app acting on its own, so it waits while a game runs or the screen is busy.
     void OpenQueued(bool userJustClosed)
     {
         while (_open is null && _queue.Count > 0 && !ScreenBusy() && (userJustClosed || !_anyGameRunning()))

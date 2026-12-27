@@ -6,8 +6,6 @@ using Microsoft.Web.WebView2.WinForms;
 
 namespace BackloggdLogger;
 
-// The browser view for journal runs: never seen, never focused (off every screen, tool window, no activation), on
-// the app's own profile. Every request goes through JournalTraffic, which lets out only the one checked save.
 sealed class JournalWindow : Form
 {
     const int WS_EX_NOACTIVATE = 0x08000000;
@@ -33,7 +31,6 @@ sealed class JournalWindow : Form
     const string CommitScript = "(() => window.__journalCommit ? window.__journalCommit() : null)()";
     const string StopScript = "window.__journalStop = true;";
 
-    // How long the page gets to answer the commit; no answer counts as pressed.
     static readonly TimeSpan CommitLimit = TimeSpan.FromSeconds(15);
 
     readonly JournalRun _run = new();
@@ -46,7 +43,6 @@ sealed class JournalWindow : Form
     AdBlock? _ads;
     JournalJob? _job;
 
-    // A Mark as run instead of a journal one; the slug, script options and log label of either.
     StatusJob? _statusJob;
     string _slug = "";
     string _opts = "";
@@ -55,34 +51,24 @@ sealed class JournalWindow : Form
     Func<int, string?, bool> _prepare = (_, _) => false;
     bool _injected;
 
-    // The total the save will set, once the save step has started.
     int? _target;
 
-    // The 409 the app answers a refused request with, built ahead so refusing never has to create
-    // one at the moment it matters.
     CoreWebView2WebResourceResponse? _refusal;
 
-    // The owner's editor-mode cookie as it was before the run (null: there was none), once the run
-    // switched it to quick; put back at every end of the run.
     CoreWebView2Cookie? _editorCookie;
     bool _editorSwitched;
     bool _editorRestored;
     const string BackloggdUri = "https://backloggd.com/";
 
-    // Writes the owner's cookie to state before it is switched (false: not written, so no switch),
-    // and clears it once put back; a cookie a cut-off run left switched, to put back first.
     internal Func<EditorCookieSaved?, bool>? CookieStore;
 
     internal EditorCookieSaved? CookieLeftSwitched;
 
     public int Activations { get; private set; }
 
-    // The window got focus or was found in front during the run.
     public bool WasActivated { get; private set; }
 
-    // Called once the run's browser view has started, before the run switches the editor cookie.
     internal Action? BrowserReady;
-
 
     public JournalWindow()
     {
@@ -96,7 +82,6 @@ sealed class JournalWindow : Form
         BackColor = Theme.Surface;
     }
 
-    // Left of and above every screen, with room to spare.
     internal static Point OffScreen(Size size, Rectangle screens) => new(screens.Left - size.Width - 200, screens.Top - size.Height - 200);
 
     protected override bool ShowWithoutActivation => true;
@@ -127,8 +112,6 @@ sealed class JournalWindow : Form
                 m.Result = (IntPtr)MA_NOACTIVATE;
                 return;
             case WM_WINDOWPOSCHANGING when m.LParam != IntPtr.Zero:
-                // Whoever moves it (a display change, a cascade, a restore), it stays off every screen
-                // and is never activated by the move.
                 var pos = Marshal.PtrToStructure<WINDOWPOS>(m.LParam);
                 var size = (pos.flags & SWP_NOSIZE) != 0 ? Size : new Size(pos.cx, pos.cy);
                 var off = OffScreen(size, SystemInformation.VirtualScreen);
@@ -145,7 +128,6 @@ sealed class JournalWindow : Form
         base.WndProc(ref m);
     }
 
-    // Should never happen; the run stops and the app pauses journal runs if it does.
     protected override void OnActivated(EventArgs e)
     {
         Activations++;
@@ -185,8 +167,6 @@ sealed class JournalWindow : Form
         return RunCoreAsync(shouldStop);
     }
 
-    // Saves a Mark as choice: the same page, filter, press and answer check as a journal run, with
-    // the status check in place of the journal one.
     public Task<JournalOutcome> RunStatusAsync(StatusJob job, Func<bool> shouldStop)
     {
         _statusJob = job;
@@ -207,7 +187,7 @@ sealed class JournalWindow : Form
         }
         catch (Exception ex)
         {
-            _traffic.Closed = true;
+            _traffic.RunOver = true;
             RestoreEditor();
             Log.Write("journal", $"{_label} browser view failed: {ex.Message}; {string.Join("; ", _notes)}");
             return JournalOutcome.Failed("browser view");
@@ -229,7 +209,6 @@ sealed class JournalWindow : Form
             }
             if (clock.ElapsedMilliseconds > deadline)
             {
-                // Out of time; a Save pressed just now (or being pressed) still gets its answer, once.
                 if ((_run.PressedTarget is null && !_run.IsCommitting) || extended)
                 {
                     await StopPageAsync();
@@ -240,8 +219,6 @@ sealed class JournalWindow : Form
                 deadline = clock.ElapsedMilliseconds + SaveResponseMs + 10_000;
                 continue;
             }
-            // A game started or the screen got busy: stop, unless Save was pressed or is being pressed
-            // (then the run only waits for the answer, and anything but a confirmed save carries the total).
             if (_run.PressedTarget is null && !_run.IsCommitting && shouldStop())
             {
                 await StopPageAsync();
@@ -249,7 +226,7 @@ sealed class JournalWindow : Form
             }
         }
         var outcome = _result.Task.IsCompleted ? await _result.Task : Close(JournalOutcome.Stopped);
-        _traffic.Closed = true;
+        _traffic.RunOver = true;
         // The page sets the editor cookie again after a save it saw succeed: stop it first, then put
         // the owner's value back.
         try
@@ -263,7 +240,6 @@ sealed class JournalWindow : Form
         }
         catch (Exception) { }
         RestoreEditor();
-        // Put back after the page stopped: nothing is left to undo, so the written-down value goes.
         if (_editorRestored && CookieStore is { } done) done(null);
         if (WasActivated) outcome = outcome with { Activated = true };
         Log.Write("journal", $"{_label}: {outcome.Kind}{(outcome.Step is { } s ? $" at {s}" : "")}"
@@ -272,15 +248,13 @@ sealed class JournalWindow : Form
         return outcome;
     }
 
-    // Every outcome goes through here: a save that went out, or a commit still unanswered, keeps the total; a
-    // refused save that never went out carries none.
     JournalOutcome Close(JournalOutcome outcome) => _run.Close(outcome, _traffic, _target);
 
     void Complete(JournalOutcome outcome)
     {
         if (_result is null || _result.Task.IsCompleted) return;
         var final = Close(outcome);
-        _traffic.Closed = true;
+        _traffic.RunOver = true;
         RestoreEditor();
         _result.TrySetResult(final);
     }
@@ -290,7 +264,6 @@ sealed class JournalWindow : Form
     async Task SwitchEditorAsync(CoreWebView2 core)
     {
         var cookies = core.CookieManager;
-        // A run that was cut off left the owner's cookie switched: it goes back first.
         if (CookieLeftSwitched is { } left)
         {
             Apply(cookies, left);
@@ -301,7 +274,6 @@ sealed class JournalWindow : Form
         var found = (await cookies.GetCookiesAsync(BackloggdUri)).FirstOrDefault(c => c.Name == JournalEditorMode.Cookie);
         var plan = JournalEditorMode.Plan(found?.Value);
         if (!plan.Switch) return;
-        // Written down before the switch, so a crash or a kill can't leave it switched for good.
         var saved = found is null ? new EditorCookieSaved(false)
             : new EditorCookieSaved(true, found.Value, found.Domain, found.Path, found.IsSession ? null : found.Expires, found.SameSite.ToString(), found.IsSecure, found.IsHttpOnly);
         if (CookieStore is { } store && !store(saved)) throw new InvalidOperationException("the editor cookie couldn't be written down");
@@ -318,7 +290,6 @@ sealed class JournalWindow : Form
         _notes.Add($"editor cookie {(found is null ? "absent" : $"\"{Short(found.Value)}\"")} set to quick for the run");
     }
 
-    // Puts a written-down cookie back: the owner's value with its attributes, or none.
     static void Apply(CoreWebView2CookieManager cookies, EditorCookieSaved saved)
     {
         if (!saved.Existed)
@@ -334,7 +305,6 @@ sealed class JournalWindow : Form
         cookies.AddOrUpdateCookie(c);
     }
 
-    // At the next start, a cookie a cut-off run left switched goes back without a run.
     public async Task<bool> RestoreLeftCookieAsync(EditorCookieSaved saved)
     {
         _web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Theme.Surface, TabStop = false };
@@ -376,7 +346,6 @@ sealed class JournalWindow : Form
         _web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Theme.Surface, TabStop = false };
         Controls.Add(_web);
         await LogWindow.StartBrowserAsync(_web);
-        // The browser view is up, and no cookie has been touched yet.
         try { BrowserReady?.Invoke(); }
         catch (Exception ex) { _notes.Add("browser ready: " + ex.Message); }
         var core = _web.CoreWebView2;
@@ -397,12 +366,9 @@ sealed class JournalWindow : Form
         core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
         core.DownloadStarting += (_, e) => { e.Cancel = true; e.Handled = true; };
         core.BasicAuthenticationRequested += (_, e) => e.Cancel = true;
-        // Every request from every source (service and shared workers too). A runtime that can't
-        // filter them all doesn't run the journal at all: there is no partial fallback.
         core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
         _refusal = core.Environment.CreateWebResourceResponse(null, 409, "Conflict", "Content-Type: text/plain");
         core.WebResourceRequested += OnRequest;
-        // A crashed or exited browser process ends the run; a save that went out keeps its total.
         core.ProcessFailed += (_, e) =>
         {
             _notes.Add($"browser process failed: {e.ProcessFailedKind} {e.Reason}");
@@ -471,15 +437,12 @@ sealed class JournalWindow : Form
         }
         catch (Exception ex)
         {
-            // Could not be checked, so it does not go out.
             Refuse(e);
             _notes.Add("request check failed: " + ex.Message);
             _saveSeen?.TrySetResult();
         }
     }
 
-    // Answers the request here with the prebuilt 409, then builds the next one. If even that fails,
-    // the request can't be held back, so the run ends at once and the page is torn down.
     void Refuse(CoreWebView2WebResourceRequestedEventArgs e)
     {
         try
@@ -489,9 +452,8 @@ sealed class JournalWindow : Form
         catch (Exception ex)
         {
             _notes.Add("refuse failed: " + ex.Message);
-            // The request may have gone out: treat it as sent, so the run keeps its total.
-            _traffic.MaybeSent = true;
-            _traffic.Closed = true;
+            _traffic.SaveMayHaveGoneOut = true;
+            _traffic.RunOver = true;
             Complete(JournalOutcome.Failed("refuse failed"));
             try { _web?.CoreWebView2?.Stop(); _web?.CoreWebView2?.Navigate("about:blank"); }
             catch (Exception) { }
@@ -521,8 +483,6 @@ sealed class JournalWindow : Form
                 if (e.Response.StatusCode is >= 200 and < 300) await MarkAsync("__logBoxRendered");
                 return;
             }
-            // The log data is kept as the reference every playthrough and log value of the save must
-            // match; read before the box counts as loaded, so it is there before Save can be pressed.
             if (request.Method == "GET" && JournalRequest.LogDataEndpoint().IsMatch(request.Uri))
             {
                 if (e.Response.StatusCode is < 200 or >= 300 || _traffic.Armed) return;
@@ -549,7 +509,6 @@ sealed class JournalWindow : Form
             if (!m.Success || m.Groups[2].Value != armedGame || _answers.Count > 0) return;
             var status = e.Response.StatusCode;
             var type = e.Response.Headers.Contains("Content-Type") ? e.Response.Headers.GetHeader("Content-Type") : null;
-            // Taken before the body is awaited, so a second answer can't jump the queue.
             var slot = _answers.Count;
             _answers.Add((status, type, null));
             string? body = null;
@@ -600,7 +559,6 @@ sealed class JournalWindow : Form
         try { json = e.WebMessageAsJson; }
         catch (Exception) { return; }
         var r = JournalScriptResult.Parse(json);
-        // One message per run: a second one (any script on the page could post it) is ignored.
         if (!_run.TakeMessage())
         {
             _notes.Add($"ignored a second message ({r.Kind} {r.Step})");
@@ -628,8 +586,6 @@ sealed class JournalWindow : Form
                 Complete(JournalOutcome.Failed("message"));
                 return;
             case JournalScriptKind.Covered:
-                // The told minutes are in the session and nothing was played since: only for this
-                // day's session as Backloggd sent it, after a notice.
                 var held = r.Current ?? -1;
                 var coveredStep = held < 0 ? "covered total"
                     : r.SessionId is null ? "session id on the page missing"
@@ -638,8 +594,6 @@ sealed class JournalWindow : Form
                 Complete(coveredStep is null ? JournalOutcome.Covered(held, job.Told) : JournalOutcome.Failed(coveredStep));
                 return;
             case JournalScriptKind.Already:
-                // Only when the dialog it read is this day's session as Backloggd sent it.
-                // And only for the session the unconfirmed save was for.
                 var step = r.Current is not { } c ? "already total"
                     : r.SessionId is null ? "session id on the page missing"
                     : job.TriedSessionChanged(r.SessionId) ? $"tried session changed ({job.AlreadySession} then, {r.SessionId} now)"
@@ -654,28 +608,19 @@ sealed class JournalWindow : Form
                 return;
         }
 
-        // Ready. The dialog the script edited must be the one Backloggd sent for this day's session,
-        // and the log box a real log that fits the game.
         var target = r.Target!.Value;
         var (dialogStep, dialog) = JournalRequest.CheckDialog(_traffic.DialogRequests, job.Date, r.Current!.Value, r.SessionId, covering: r.Continued);
         string? why = _traffic.Refused
             ?? _traffic.CheckLogBox(r.GameId!)
-            // Journal time never creates a log.
             ?? (_traffic.LogData?.NoLog == true ? "no log" : null)
             ?? (r.SessionId is null ? "session id on the page missing" : null)
             ?? (_traffic.LogData?.Log.GetValueOrDefault("status") is { } loaded && loaded != r.Log.GetValueOrDefault("status") ? "log box status differs from the log data" : null)
             ?? dialogStep
-            // A session the script made for an empty day must be a page-made one on a day Backloggd has
-            // no session for; an existing one must be a saved session.
             ?? (r.NewSession ? JournalRequest.CheckNewSession(_traffic.LogData, job.Date, r.PlaythroughId, dialog!.Id)
                 : dialog!.Id.StartsWith('-') ? "session id negative" : null)
-            // A session from an earlier day must cover this one in Backloggd's own data.
             ?? (r.Continued && !r.NewSession ? JournalRequest.CheckCovering(_traffic.LogData, job.Date, dialog!.Id) : null)
-            // A rerun after an unconfirmed save adds to the same session or not at all.
             ?? (job.TriedSessionChanged(r.SessionId) ? $"tried session changed ({job.AlreadySession} then, {r.SessionId} now)" : null)
-            // Sync sessions ends up on for the session's playthrough.
             ?? JournalRequest.CheckSync(_traffic.LogData, r.NewSession ? r.PlaythroughId : _traffic.LogData?.Session(dialog!.Id)?.PlaythroughId, r.PlaythroughId, r.SyncTurnedOn)
-            // After a notice the script adds only play since it when the told part is there.
             ?? (r.ToldThere != job.ToldThere(r.Current.Value, r.NewSession) ? "told time check" : null)
             ?? (target != r.Current.Value + job.AddFor(r.Current.Value, r.NewSession) || job.AddFor(r.Current.Value, r.NewSession) <= 0 ? "ready total" : null)
             ?? JournalRequest.LogFits(job.Status, r.Log, _traffic.LogData?.Log.GetValueOrDefault("status"));
@@ -702,8 +647,6 @@ sealed class JournalWindow : Form
             return;
         }
 
-        // The total is on disk. The save may go out from here, so the traffic check knows what it
-        // must carry before the page is asked to press.
         _target = target;
         _traffic.Arm(new JournalExpect(r.GameId!, job.Date, r.Current.Value, target, dialog!, r.SessionBoxes, _traffic.LogData, r.CoverId,
             r.NewSession ? r.PlaythroughId : null, r.SyncTurnedOn, r.Continued && !r.NewSession));
@@ -711,7 +654,6 @@ sealed class JournalWindow : Form
         await PressAndConfirmAsync(target, () => JournalOutcome.Saved(target) with { ToldThere = toldThere });
     }
 
-    // A Mark as run's message. Ready: the box shows the picks; nothing else moved (journal.js checked).
     async Task HandleStatusAsync(JournalScriptResult r, StatusJob job)
     {
         switch (r.Kind)
@@ -734,7 +676,6 @@ sealed class JournalWindow : Form
                 if (want is { } on && r.After.GetValueOrDefault(name) != (on ? "true" : "false")) return $"{name} not set on the page";
             return null;
         }
-        // A new log only when the button, the box and Backloggd's log data all say there is none.
         string? NewLogState() => _traffic.LogData is not { } data ? null
             : r.NewLog ? (!data.NoLog ? "the page offers a new log, the log data has one"
                 : r.PlaythroughId != "-1" || r.LogId != "" || r.SaveLabel != "Create Log" ? "new log box state" : null)
@@ -762,22 +703,18 @@ sealed class JournalWindow : Form
         }
         _traffic.ArmStatus(new StatusExpect(r.GameId!, p, _traffic.LogData, r.CoverId, r.NewLog, r.Log.GetValueOrDefault("status")));
         if (r.NewLog) _notes.Add("no log on Backloggd: this save creates it");
-        // What the app records after the save: the status and Playing toggle the box now shows.
         await PressAndConfirmAsync(0, () => new JournalOutcome(JournalOutcomeKind.Saved)
         {
             SavedStatus = r.After.GetValueOrDefault("status"), SavedPlaying = r.After.GetValueOrDefault("is_playing") == "true",
         });
     }
 
-    // Asks the page to press Save (a time limit, an unclear answer counts as pressed), then waits for
-    // Backloggd's answer to the one checked save.
     async Task PressAndConfirmAsync(int target, Func<JournalOutcome> saved)
     {
         _run.Committing(target);
         var core = _web!.CoreWebView2;
         var commit = await JournalCommitResult.RunAsync(() => core.ExecuteScriptAsync(CommitScript), CommitLimit);
         _notes.Add($"commit {(commit.Pressed ? "pressed" : "refused")} {commit.Step}");
-        // The run may have ended meanwhile (focus, the deadline, a browser crash): that outcome stands.
         if (_result!.Task.IsCompleted) return;
         _run.Answered(commit.Pressed || _traffic.SaveSent);
         if (!commit.Pressed && !_traffic.SaveSent)
@@ -817,7 +754,7 @@ sealed class JournalWindow : Form
         if (disposing)
         {
             Complete(JournalOutcome.Stopped);
-            _traffic.Closed = true;
+            _traffic.RunOver = true;
             // Closing (the app exiting): stop the page, which sets the cookie after a save it saw,
             // then put it back once more. The written-down value stays, so the next start checks again.
             try { _web?.CoreWebView2?.Stop(); }

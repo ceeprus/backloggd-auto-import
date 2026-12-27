@@ -25,11 +25,9 @@ public class SessionTrackerTests
     {
         var dropped = new List<(string Id, DateTime Start, TimeSpan Duration)>();
         _t.Dropped = (id, start, duration) => dropped.Add((id, start, duration));
-        // Seen once, then polling stalls for an hour: the session looks 0s long.
         Poll(0, "steam:1"); Poll(3600); Poll(3602);
         Assert.Equal(new SessionEvent[] { new GameStarted("steam:1", T0) }, _all);
         Assert.Equal(new[] { ("steam:1", T0, TimeSpan.Zero) }, dropped);
-        // A forgotten one is no loss.
         Poll(4000, "steam:2"); _t.Forget("steam:2"); Poll(4002); Poll(4004);
         Assert.Single(dropped);
     }
@@ -56,7 +54,6 @@ public class SessionTrackerTests
         Assert.Equal(2, _all.Count);
         Assert.Equal(new[] { "steam:2" }, _t.StopAll().Select(e => e.GameId));
         Poll(200, "steam:3"); _t.Forget("steam:3");
-        // A gap past MaxPollGap would start a new session; a forgotten one goes on.
         Poll(500, "steam:3"); Poll(510); Poll(520);
         Assert.Equal(3, _all.Count);
     }

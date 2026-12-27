@@ -3,7 +3,6 @@ using BackloggdLogger.Core;
 
 namespace BackloggdLogger.Core.Tests;
 
-// Mark as on a game with no log: the one save the app makes that creates a log.
 public class NewLogSaveTests
 {
     const string NoLogData = """{"playthroughs":{},"most_recent_playthrough_id":null}""";

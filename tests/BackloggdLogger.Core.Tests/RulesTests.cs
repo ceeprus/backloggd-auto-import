@@ -209,7 +209,6 @@ public class RulesTests
     public void Played_format(int minutes, string expected) =>
         Assert.Equal(expected, Format.Played(TimeSpan.FromMinutes(minutes)));
 
-    // "1h 35m" never wraps apart, and never wraps onto a line of its own after "closed,".
     [Fact]
     public void Closed_title_keeps_the_play_time_with_closed()
     {

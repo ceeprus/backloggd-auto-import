@@ -3,8 +3,6 @@ using BackloggdLogger.Core;
 
 namespace BackloggdLogger;
 
-// Adds play time to the journal, one day at a time, in a JournalWindow nobody sees, only while every gate holds;
-// if that window ever gets focus, runs stop until the app restarts. Mark as choices go out the same way, first.
 sealed class JournalSync : IDisposable
 {
     readonly AppState _state;
@@ -25,31 +23,24 @@ sealed class JournalSync : IDisposable
 
     internal Func<bool> AppInFront { get; set; } = ForegroundIsOurs;
 
-    // False until the startup cache clean-up has finished with the browser profile.
     internal Func<bool> Ready { get; set; } = () => StorageCaps.Finished;
 
-    // How one job runs; the test harness swaps in a fake, so no WebView2 starts there.
     internal Func<JournalJob, Func<bool>, Func<int, string?, bool>, Task<JournalOutcome>> Runner { get; set; }
 
     internal Func<StatusJob, Func<bool>, Task<JournalOutcome>> StatusRunner { get; set; }
 
-    // Puts back an editor cookie a cut-off run left switched (at the start, before any run).
     internal Func<EditorCookieSaved, Task<bool>> CookieRestorer { get; set; }
 
     readonly Func<bool> _saveChecked;
 
-    // Tells the user a Mark as choice was saved, or that the app gave up on it.
     internal Action<GameRecord, StatusPick>? StatusSaved { get; set; }
 
     internal Action<GameRecord, StatusPick>? StatusFailed { get; set; }
 
     internal Action<GameRecord, StatusPick>? StatusExpired { get; set; }
 
-    // The hidden window got focus once: no more runs this session.
     internal bool Paused { get; private set; }
 
-    // saveChecked: writes the state and says whether it reached state.json; Save is never pressed
-    // without that. paused: tells the user once that journal runs stopped for the session.
     public JournalSync(AppState state, Action save, Func<bool> saveChecked, Func<bool> playRunning, Func<bool> windowOpen,
         Action<GameRecord, IReadOnlyList<PlayDay>> gaveUp, Action<string> changed, Action? paused = null)
     {
@@ -73,21 +64,16 @@ sealed class JournalSync : IDisposable
 
     internal bool Due => _scheduler.Due;
 
-    // A session ended, the app started or a log was saved: send what is pending at the next chance.
     public void Kick()
     {
         _scheduler.Kick();
         _statuses.Kick();
     }
 
-    // A Mark as choice left on the close popup: saved at the next chance (a game with a match), or
-    // kept until the game is matched.
     public PickKept KeepPick(string gameId, StatusPick pick) => _statuses.Keep(gameId, pick);
 
-    // A game got its Backloggd match: a choice that waited for it can go now.
     public void KickStatus() => _statuses.Kick();
 
-    // Open log on a give-up notice: the user takes the choice into the log box.
     public StatusPick? TakeOverPick(string gameId) => _statuses.TakeOver(gameId);
 
     bool ShouldStopStatus() => _disposed || Paused || Gate().Blocked;
@@ -99,21 +85,17 @@ sealed class JournalSync : IDisposable
     internal async Task TickAsync()
     {
         if (_running || _disposed) return;
-        // The kept window got focus between runs: the same as during a run, no more runs this session.
         if (_warm is { WasActivated: true })
         {
             Paused = true;
             Log.Write("journal", "the kept journal window got focus; no more journal runs until the app starts again");
             CloseWarm();
         }
-        // A cookie a cut-off run left switched goes back first, under the same gates as a run; after
-        // three failed tries this session it waits for the next start and other runs go on.
         if (_state.EditorCookieToRestore is { } left && _cookieTries < MaxCookieTries && Ready() && !Gate().Blocked)
         {
             await RestoreCookieAsync(left);
             return;
         }
-        // Mark as notices go out as soon as nothing is in the way, journal pass or not.
         if (_statusNotices.Count > 0 && !Gate().Blocked) TellStatus();
         foreach (var old in _statuses.Expire())
         {
@@ -127,9 +109,7 @@ sealed class JournalSync : IDisposable
         }
         if (!_scheduler.Due || Paused || !_state.Settings.AutoAddJournalTime)
         {
-            // The pass is over: the browser kept for its next day can go.
             CloseWarm();
-            // No pass going on: tell the user about given-up days once nothing is in the way.
             if (!Gate().Blocked) Tell();
             return;
         }
@@ -168,8 +148,6 @@ sealed class JournalSync : IDisposable
         if (chain) _ = NextSoonAsync();
     }
 
-    // After a run that went through, the next day starts at once instead of at the next tick. A failed or stopped
-    // run waits for the tick as before, so a failing page is never hammered.
     bool GoesOn(JournalOutcome outcome) =>
         !_disposed && !Paused && !outcome.Activated && outcome.Kind is JournalOutcomeKind.Saved or JournalOutcomeKind.Already or JournalOutcomeKind.Covered;
 
@@ -183,7 +161,6 @@ sealed class JournalSync : IDisposable
 
     const int ChainDelayMs = 100;
 
-    // Told once per run: every hidden save fails the same way until the user signs in.
     public Action? SignedOut { get; set; }
 
     bool _toldSignedOut;
@@ -224,11 +201,8 @@ sealed class JournalSync : IDisposable
         }
     }
 
-    // The window's cookie hooks: written to state before a switch, cleared after the put-back.
     void Hook(JournalWindow window)
     {
-        // The kept window goes as soon as this one's browser view runs, and before this run switches the editor
-        // cookie: closing puts the owner's cookie back, which must never happen in the middle of a run.
         window.BrowserReady = CloseWarm;
         window.CookieLeftSwitched = _state.EditorCookieToRestore;
         window.CookieStore = saved =>
@@ -264,7 +238,6 @@ sealed class JournalSync : IDisposable
             if (notice == StatusNotice.GaveUp) Log.Write("journal", $"{job.GameId} Mark as {job.Pick.Describe()} not saved; the user is told");
             try { _changed(job.GameId); }
             catch (Exception ex) { Log.Write("errors", "journal changed: " + ex); }
-            // The game may be logged now: its play time can go too.
             if (outcome.Kind == JournalOutcomeKind.Saved) _scheduler.Kick();
         }
         finally { _running = false; }

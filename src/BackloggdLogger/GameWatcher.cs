@@ -6,11 +6,9 @@ sealed class GameWatcher(AppState state, ISteamSource steam, IProcessSource proc
 {
     static readonly TimeSpan CheckpointEvery = TimeSpan.FromMinutes(1);
 
-    // Under SessionTracker.MaxPollGap, so a relaunch inside it continues the session.
-    public static TimeSpan RestartGrace { get; set; } = TimeSpan.FromSeconds(90);
+    public static TimeSpan RestartGrace { get; set; } = SessionTracker.MaxPollGap - TimeSpan.FromSeconds(30);
     DateTime _checkpointAt;
 
-    // Epic and GOG games seen running, by id, for the name and exe of the record made from the id.
     readonly Dictionary<string, LauncherGame> _launcherGames = new();
 
     readonly System.Windows.Forms.Timer _timer = new() { Interval = PollMs(state.Settings) };
@@ -23,23 +21,16 @@ sealed class GameWatcher(AppState state, ISteamSource steam, IProcessSource proc
     readonly RunningHold _playHold = new();
     readonly SeenTitles _seenTitles = new();
 
-    // Names of emulator games as their titles gave them, for records created from an emu: id.
     readonly Dictionary<string, string> _emulatorNames = new();
 
     static int PollMs(AppSettings s) => s.PollSeconds * 1000;
 
-    // How long after the last game was seen the app still counts a game as running, so an
-    // app-opened window waits that long before it opens.
     TimeSpan GameHold => TimeSpan.FromSeconds(state.Settings.WindowDelayAfterGameSeconds);
 
     public bool AnyGameRunning { get; private set; }
 
-    // Wider than AnyGameRunning, for journal runs: any Steam game, any tracked exe (Never ones and
-    // emulators too) and any known emulator that is running.
-    public bool AnyPlayRunning { get; private set; }
+    public bool AnyGameOrEmulatorRunning { get; private set; }
 
-    // The first scan runs right away, so AnyGameRunning is already true for a game that was
-    // running when the app started.
     public void Start()
     {
         _timer.Tick += (_, _) => Tick();
@@ -57,7 +48,6 @@ sealed class GameWatcher(AppState state, ISteamSource steam, IProcessSource proc
 
     void Tick()
     {
-        // A poll that comes far too late (UI thread stalled, PC asleep) shortens or drops the sessions running then.
         var tickAt = DateTime.UtcNow;
         if (_lastTick != default && tickAt - _lastTick > TimeSpan.FromMilliseconds(_timer.Interval) + TimeSpan.FromSeconds(30))
             Log.Write("sessions", $"Poll gap {(tickAt - _lastTick).TotalSeconds:0}s since {_lastTick.ToLocalTime():s}");
@@ -78,8 +68,6 @@ sealed class GameWatcher(AppState state, ISteamSource steam, IProcessSource proc
 
             var tracked = state.Games.Values.Where(g => g.ExePath is not null).ToList();
             var games = tracked.Where(g => !g.IsEmulator).Select(g => g.ExePath!).ToList();
-            // Installed Epic and GOG games are looked for like tracked exes, minus those the user
-            // tracks by that exe already.
             var installed = settings.DetectLauncherGames && launchers is not null
                 ? LauncherGames.Untracked(launchers.Installed(), tracked.Select(g => g.ExePath!))
                 : [];
@@ -99,7 +87,7 @@ sealed class GameWatcher(AppState state, ISteamSource steam, IProcessSource proc
             var seen = emulatorOpen
                 || ids.Any(id => !state.Games.TryGetValue(id, out var g) || g.Status != GameStatus.Never);
             AnyGameRunning = _hold.Update(seen, now, GameHold);
-            AnyPlayRunning = _playHold.Update(appId != 0 || running.Count > 0 || knownEmulators.Count > 0 || emulatorRunning, now, GameHold);
+            AnyGameOrEmulatorRunning = _playHold.Update(appId != 0 || running.Count > 0 || knownEmulators.Count > 0 || emulatorRunning, now, GameHold);
 
             events = _tracker.Poll(ids, now);
             Checkpoint(now, events.Count > 0);
@@ -107,15 +95,13 @@ sealed class GameWatcher(AppState state, ISteamSource steam, IProcessSource proc
         catch (Exception ex)
         {
             AnyGameRunning = _hold.OnError(DateTime.UtcNow, GameHold + TimeSpan.FromMilliseconds(_timer.Interval * 2));
-            // Can't tell what runs: journal runs wait.
-            AnyPlayRunning = true;
+            AnyGameOrEmulatorRunning = true;
             Log.Write("errors", "watcher: " + ex);
             return;
         }
         Handle(events);
     }
 
-    // The app is closing: running sessions are recorded now, or they would be lost with the app.
     public void StopAll()
     {
         _timer.Stop();
@@ -125,10 +111,8 @@ sealed class GameWatcher(AppState state, ISteamSource steam, IProcessSource proc
         if (events.Count == 0) save?.Invoke();
     }
 
-    // The user removed the game's record while it runs: its session ends quietly, so it doesn't come back.
     public void Forget(string id) => _tracker.Forget(id);
 
-    // Sessions a killed app left in the save file, before the first poll: recent ones continue, older ones are recorded.
     public void RecoverLeftover()
     {
         if (state.Running is not { Count: > 0 } left) return;
@@ -140,8 +124,6 @@ sealed class GameWatcher(AppState state, ISteamSource steam, IProcessSource proc
         if (events.Count == 0) save?.Invoke();
     }
 
-    // The running sessions go into the save when a game starts or stops (the coordinator saves then) and once a
-    // minute while one runs, so a killed app loses at most a minute.
     void Checkpoint(DateTime now, bool eventsWillSave)
     {
         var live = _tracker.Snapshot();
@@ -165,7 +147,6 @@ sealed class GameWatcher(AppState state, ISteamSource steam, IProcessSource proc
                 };
                 Log.Write("sessions", e.ToString());
                 coordinator.Handle(e, NameOf);
-                // Kept on the record for its icon and tooltip; written with the record's next save.
                 if (_launcherGames.TryGetValue(e.GameId, out var found) && state.Games.TryGetValue(e.GameId, out var record))
                     record.LauncherExe = found.ExePath.ToLowerInvariant();
             }
@@ -176,9 +157,7 @@ sealed class GameWatcher(AppState state, ISteamSource steam, IProcessSource proc
         }
     }
 
-    // A running emulator counts as its games: each window whose title names a game adds that game's id. Open: a
-    // non-Never emulator has a window, so no app window opens over a title it couldn't read. Running: any emulator runs.
-    (bool Open, bool Running) AddEmulatorGames(List<GameRecord> emulators, HashSet<string> ids)
+    (bool AskedAboutOpen, bool AnyRunning) AddEmulatorGames(List<GameRecord> emulators, HashSet<string> ids)
     {
         if (emulators.Count == 0) return (false, false);
         var open = false;

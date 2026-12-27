@@ -2,15 +2,10 @@ using System.Text.Json;
 
 namespace BackloggdLogger.Core;
 
-// A game another launcher has installed: Id is "epic:<AppName>" or "gog:<id>".
 public sealed record LauncherGame(string Id, string Name, string ExePath);
 
-// Reads what the Epic Games Launcher and GOG Galaxy keep about installed games. Nothing here touches the disk
-// or the registry: text and values are handed in, and exists answers whether an exe is there.
 public static class LauncherGames
 {
-    // One Epic manifest (Data\Manifests\*.item). null for anything that isn't an installed game: an engine or
-    // plugin, DLC, an incomplete install, a missing exe, an unreadable file.
     public static LauncherGame? Epic(string itemJson, Func<string, bool> exists)
     {
         try
@@ -41,7 +36,7 @@ public static class LauncherGames
     }
 
     // One GOG game key (HKLM\SOFTWARE\WOW6432Node\GOG.com\Games\<id>) as its values. null for DLC
-    // (dependsOn names its game) and for a game without an exe that is there.
+    // (dependsOn names its game).
     public static LauncherGame? Gog(string id, IReadOnlyDictionary<string, string?> values, Func<string, bool> exists)
     {
         if (string.IsNullOrWhiteSpace(id)) return null;
@@ -83,7 +78,6 @@ public static class LauncherGames
         return !ToolWords.Any(w => file.Contains(w, StringComparison.OrdinalIgnoreCase));
     }
 
-    // The exe of a launch command: the quoted part, or everything up to the first ".exe".
     static string? CommandExe(string? command)
     {
         if (command is null) return null;
@@ -108,15 +102,12 @@ public static class LauncherGames
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
     }
 
-    // The installed games left to this detection: one per exe, without those the user already
-    // tracks by that exe (their record stays the game's record).
     public static IReadOnlyList<LauncherGame> Untracked(IEnumerable<LauncherGame> installed, IEnumerable<string> trackedExePaths)
     {
         var taken = new HashSet<string>(trackedExePaths, StringComparer.OrdinalIgnoreCase);
         return installed.Where(g => taken.Add(g.ExePath)).ToList();
     }
 
-    // Those whose exe runs. A game Steam says it is running from the same folder is Steam's.
     public static IReadOnlyList<LauncherGame> Running(IEnumerable<LauncherGame> games, IReadOnlySet<string> runningExePaths, string? steamRunningFolder)
     {
         var steam = steamRunningFolder?.TrimEnd('\\', '/');

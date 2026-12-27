@@ -98,13 +98,13 @@ sealed class WindowPicker : ThemedWindow
         EndBuild();
     }
 
-    bool _activated;
+    bool _activatedBefore;
 
     protected override void OnActivated(EventArgs e)
     {
         base.OnActivated(e);
-        if (_activated) Scan();
-        _activated = true;
+        if (_activatedBefore) Scan();
+        _activatedBefore = true;
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
@@ -203,7 +203,6 @@ sealed class WindowPicker : ThemedWindow
         if (index >= 0 && index < _list.Items.Count) _list.Invalidate(_list.GetItemRectangle(index));
     }
 
-    // The icon sits at the row's left, centred in the 44 px row; the text starts 12 px after it.
     internal Rectangle IconRect(Rectangle row)
     {
         var s = Px(Theme.IconSize);
@@ -298,8 +297,6 @@ sealed class ListTip : IDisposable
     public void Dispose() => _tip.Dispose();
 }
 
-// The picker's list: the system list box with its rows painted off screen first, so scrolling
-// never shows a half-drawn row.
 sealed class PickerList : ListBox
 {
     const int WheelDelta = 120;
@@ -343,7 +340,6 @@ sealed class PickerList : ListBox
 
 sealed class GameList : ListView
 {
-    // Room right of a sortable header's text for its triangle: 6 before it, 8 wide.
     public const int SortMarkWidth = 14;
 
     const int LVM_GETHEADER = 0x101F;
@@ -374,17 +370,13 @@ sealed class GameList : ListView
 
     IntPtr Header => IsHandleCreated ? SendMessage(Handle, LVM_GETHEADER, IntPtr.Zero, IntPtr.Zero) : IntPtr.Zero;
 
-    // Raised after every repaint, which follows anything that moves the rows (scroll, wheel, keys,
-    // resize), so the themed scrollbar can follow.
     public event Action? Repainted;
 
     const int WM_PAINT = 0x000F;
     const int WM_CONTEXTMENU = 0x007B;
 
-    // Right-click on the column headers (screen point).
     public event Action<Point>? HeaderMenu;
 
-    // Right-click on a row (screen point), or null from the keyboard (Shift+F10, the Menu key).
     public event Action<Point?>? RowMenu;
 
     // The header passes its WM_CONTEXTMENU up to the list with its own handle in wParam; the
@@ -410,7 +402,6 @@ sealed class GameList : ListView
         }
         base.WndProc(ref m);
         if (m.Msg != WM_PAINT) return;
-        // Whatever changed the widths or the client area without telling the list is put right here.
         if (_specs is not null && !_fitting && IsHandleCreated && Columns.Count > 0 && ColumnsWidth() != ClientSize.Width) FitColumns();
         Repainted?.Invoke();
     }
@@ -420,7 +411,6 @@ sealed class GameList : ListView
     [DllImport("user32.dll")]
     static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, ref RECT lParam);
 
-    // A header item's rectangle in the list's client coordinates.
     public Rectangle HeaderItemBounds(int column)
     {
         var h = Header;
@@ -448,7 +438,6 @@ sealed class GameList : ListView
         var h = Header;
         if (h == IntPtr.Zero) return;
         Theme.DarkControl(h, "DarkMode_ItemsView");
-        // The widths are worked out from the window, so the dividers can't be dragged.
         SetWindowLong(h, GWL_STYLE, GetWindowLong(h, GWL_STYLE) | HDS_NOSIZING);
         _hook.ReleaseHandle();
         _hook.AssignHandle(h);
@@ -541,13 +530,9 @@ sealed class GameList : ListView
         }
     }
 
-    // Column widths
-
     Func<IReadOnlyList<ColumnSpec>>? _specs;
     bool _fitting;
 
-    // The list keeps its columns at the widths ColumnLayout.Fit gives for these specs, so they always add up to
-    // the client width: after a resize, when the scrollbar comes or goes, and whenever anything else moved them.
     public void SetColumnSpecs(Func<IReadOnlyList<ColumnSpec>> specs)
     {
         _specs = specs;
@@ -579,7 +564,6 @@ sealed class GameList : ListView
 
     public void FitColumns() => FitColumns(null);
 
-    // width: the client width to fit, when the list is about to get it (it is being made narrower).
     void FitColumns(int? width)
     {
         if (_specs is null || _fitting || !IsHandleCreated || IsDisposed) return;
@@ -609,12 +593,9 @@ sealed class GameList : ListView
         // Columns that were too wide for a moment (a narrower list, a new scrollbar) can leave the
         // native horizontal scrollbar behind although they fit again.
         if ((GetWindowLong(Handle, GWL_STYLE) & WS_HSCROLL) != 0 && ColumnsWidth() <= ClientSize.Width) ShowScrollBar(Handle, SB_HORZ, false);
-        // The vertical scrollbar came or went meanwhile: fit what is left.
         if (ClientSize.Width != client) FitColumns(null);
     }
 
-    // The header and every row are redrawn in full after a resize: a row is as wide as the list,
-    // so nothing of the old width may stay on screen.
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);
@@ -638,7 +619,6 @@ sealed class GameList : ListView
         RepaintHeader();
     }
 
-    // Only the list sets a column's width.
     protected override void OnColumnWidthChanging(ColumnWidthChangingEventArgs e)
     {
         if (!_fitting && _specs is not null && e.ColumnIndex >= 0 && e.ColumnIndex < Columns.Count)
@@ -649,8 +629,6 @@ sealed class GameList : ListView
         base.OnColumnWidthChanging(e);
     }
 
-    // The widest text in the cell font or the header in the header font (plus the sort triangle's room), plus
-    // the cell's insets: a column this wide never cuts its content.
     public int ContentWidth(string header, IEnumerable<string> texts, int leftInset, int rightInset, int headerExtra)
     {
         const TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
@@ -665,7 +643,6 @@ sealed class GameList : ListView
     public int ContentHeight(int rowHeight) =>
         HeaderHeight() + Items.Count * RowHeight(rowHeight);
 
-    // The tallest height up to room that holds the header and whole rows only.
     public int WholeRowsHeight(int room, int rowHeight)
     {
         var header = HeaderHeight();
@@ -709,8 +686,6 @@ sealed class GameList : ListView
     }
 }
 
-// The list's own scrollbar is the system one (a near-black track). This control covers it with one in the app's
-// colors, reads the native scroll state and scrolls the list the same way.
 sealed class ListScrollBar : Control
 {
     const int SB_VERT = 1;
@@ -815,8 +790,6 @@ sealed class ListScrollBar : Control
         var bounds = new Rectangle(_list.Right - width, _list.Top, width, _list.Height);
         if (Bounds != bounds)
         {
-            // Where the bar was is painted again by whatever is there now (the list after it grew,
-            // the frame after it shrank), so no copy of the bar stays behind.
             var old = Bounds;
             Bounds = bounds;
             BringToFront();
@@ -995,7 +968,6 @@ sealed class TrackedGamesForm : ThemedWindow
     string? _hiddenSelection;
     readonly List<ThemedButton> _actions = new();
 
-    // Actions that make sense only for a game: an emulator row has no Backloggd page or status.
     readonly List<ThemedButton> _gameActions = new();
     readonly ThemedButton _emulatorToggle;
     readonly ThemedButton _reset;
@@ -1018,7 +990,6 @@ sealed class TrackedGamesForm : ThemedWindow
         _save = save;
         Text = "Tracked games";
         ClientSize = new Size(920, 520);
-        // The smallest window still shows four rows above an action row that has wrapped to two.
         MinimumSize = SizeFromClientSize(new Size(640, 400));
 
         var root = Stack();
@@ -1129,10 +1100,8 @@ sealed class TrackedGamesForm : ThemedWindow
         _ => "Source",
     };
 
-    // The icon column's header is empty: the picture needs no label.
     static string HeaderText(TrackedColumn c) => c == TrackedColumn.Icon ? "" : Title(c);
 
-    // The list's column index of c, or -1 while it is hidden.
     internal int ColumnIndex(TrackedColumn c) => _columns.IndexOf(c);
 
     TrackedColumn ColumnAt(int index) => index >= 0 && index < _columns.Count ? _columns[index] : TrackedColumn.Name;
@@ -1168,13 +1137,10 @@ sealed class TrackedGamesForm : ThemedWindow
 
     GameRecord? Selected => _list.SelectedItems.Count > 0 ? _list.SelectedItems[0].Tag as GameRecord : null;
 
-    // Actions on the selected game: the row may move (rename, a status change under a status
-    // sort), so it is scrolled into view again.
     void Run(Action<GameRecord> act, bool games = false)
     {
         if (Selected is not { } g || (games && g.IsEmulator)) return;
         act(g);
-        // A game set to Never takes its missed popups with it.
         _state.PruneMissed(DateTime.Now);
         _save();
         Refill(reveal: true);
@@ -1216,7 +1182,6 @@ sealed class TrackedGamesForm : ThemedWindow
 
     void NeverAsk() => Run(g => Actions.Apply(g, PromptAnswer.Never, DateOnly.FromDateTime(DateTime.Today), DateOnly.FromDateTime(DateTime.Today)), games: true);
 
-    // A game turned into an emulator stays in view: Show emulators turns on with it.
     void ToggleEmulator() => Run(g =>
     {
         if (g.ExePath is null) return;
@@ -1298,15 +1263,13 @@ sealed class TrackedGamesForm : ThemedWindow
         e.SuppressKeyPress = true;
     }
 
-    // Activation picks up changes made while the window was in the background; the first one comes
-    // right after the constructor filled the list, so it has nothing to pick up.
-    bool _activated;
+    bool _activatedBefore;
 
     protected override void OnActivated(EventArgs e)
     {
         base.OnActivated(e);
-        if (_activated) Refill();
-        _activated = true;
+        if (_activatedBefore) Refill();
+        _activatedBefore = true;
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
@@ -1318,8 +1281,6 @@ sealed class TrackedGamesForm : ThemedWindow
         _rowMenu.Dispose();
         base.OnFormClosed(e);
     }
-
-    // Menus
 
     internal ThemedMenu HeaderMenu => _headerMenu;
 
@@ -1431,7 +1392,6 @@ sealed class TrackedGamesForm : ThemedWindow
         }
     }
 
-    // A right-click selects the row under it first; the keyboard opens the menu at the selected row.
     void ShowRowMenu(Point? at)
     {
         // The key and the WM_CONTEXTMENU it also makes would otherwise open it twice.
@@ -1461,8 +1421,6 @@ sealed class TrackedGamesForm : ThemedWindow
         var cell = TextRect(CellRect(row, name), name);
         _rowMenu.Show(_list, new Point(cell.X, row.Bounds.Bottom));
     }
-
-    // Rows
 
     internal static string StatusLabel(GameRecord g)
     {
@@ -1525,7 +1483,6 @@ sealed class TrackedGamesForm : ThemedWindow
         || (Matched(g)?.Contains(f, StringComparison.CurrentCultureIgnoreCase) ?? false)
         || Source(g).Contains(f, StringComparison.CurrentCultureIgnoreCase);
 
-    // Down and Up in the filter move the selection, so a match can be picked without leaving the box.
     void OnFilterKey(object? sender, KeyEventArgs e)
     {
         if (e.KeyCode is not (Keys.Down or Keys.Up) || _list.Items.Count == 0) return;
@@ -1539,8 +1496,6 @@ sealed class TrackedGamesForm : ThemedWindow
         e.SuppressKeyPress = true;
     }
 
-    // reveal scrolls the selected row into view; refills from outside (a session ended, the window
-    // was activated) keep the scroll position the user chose.
     public void Refill(bool reveal = false)
     {
         var selectedId = _hiddenSelection ?? Selected?.Id;
@@ -1660,7 +1615,6 @@ sealed class TrackedGamesForm : ThemedWindow
 
     readonly Dictionary<TrackedColumn, int> _contentWidths = new();
 
-    // Measured again whenever the rows, the columns shown or the DPI change.
     // The list adds one pixel under the image, so 31 gives the 32 px row.
     Size RowImage() => new(1, Px(Theme.RowHeight) - 1);
 
@@ -1712,8 +1666,6 @@ sealed class TrackedGamesForm : ThemedWindow
         return (tips.Count == 0 ? null : string.Join(Environment.NewLine, tips), new Point(TextRect(CellRect(item, name), name).X, item.Bounds.Bottom));
     }
 
-    // Source shows the exe path, Backloggd the game's address, Time played what the app added to the journal; a
-    // cell cut short shows its full text.
     internal string? TipFor(ListViewItem item, GameRecord g, int col)
     {
         if (col < 0 || col >= item.SubItems.Count || ColumnAt(col) == TrackedColumn.Icon) return null;
@@ -1739,8 +1691,6 @@ sealed class TrackedGamesForm : ThemedWindow
         return col == 0 ? new Rectangle(row.X, row.Y, _list.Columns[0].Width, row.Height) : item.SubItems[col].Bounds;
     }
 
-    // Where a column's text starts inside its cell, the same for the header and the rows: 12 in the
-    // first column (the selected row's accent sits there), 8 in the others.
     internal int TextInset(int col) => Px(col == 0 ? Theme.S3 : Theme.S2);
 
     Rectangle TextRect(Rectangle cell, int col)
@@ -1856,8 +1806,6 @@ sealed class TrackedGamesForm : ThemedWindow
     }
 }
 
-// Buttons on the left that wrap only when the window is too narrow for one row, and one button
-// pinned to the right. The bar is exactly as tall as the rows it needs.
 sealed class ActionBar : Control
 {
     readonly FlowLayoutPanel _left;

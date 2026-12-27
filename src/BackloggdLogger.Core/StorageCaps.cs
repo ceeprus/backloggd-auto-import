@@ -49,7 +49,6 @@ public static class CacheCleaner
         catch (Exception) { return true; }
     }
 
-    /// <summary>Deletes cache folders when the tree exceeds the cap. Returns bytes freed, or -1 if skipped.</summary>
     public static long Run(string userDataRoot, long capBytes, Func<bool>? inUse = null)
     {
         try

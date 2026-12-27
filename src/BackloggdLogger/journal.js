@@ -1,5 +1,3 @@
-// Adds opts.add minutes to the journal session of opts.date, in two steps so the app can write the total down first:
-// this script sets the session's time and posts one message; the app then calls window.__journalCommit() to press Save.
 (async (opts) => {
   window.__journalStage = 'start';
   let posted = false;
@@ -29,8 +27,6 @@
       await sleep(50);
     }
   };
-  // Waits until sig() gives the same answer for quietMs in a row; null when it never settles. Looked at every 50 ms,
-  // so a box that has settled is seen within 50 ms of its quiet time.
   const settle = async (sig, quietMs, maxMs) => {
     const end = Date.now() + maxMs;
     let last = sig();
@@ -66,7 +62,6 @@
 
   try {
     const DATE = /^\d{4}-\d{2}-\d{2}$/;
-    // Status mode (a Mark as choice): a played status and/or toggles, at least one, nothing else.
     const STATUSES = ['played', 'completed', 'retired', 'shelved', 'abandoned'];
     const statusMode = !!opts && opts.mode === 'status';
     const pick = statusMode ? opts.pick : null;
@@ -79,7 +74,6 @@
       return;
     }
 
-    // A service worker could send the page's requests on its own; the app checks only what it sees.
     if (navigator.serviceWorker && navigator.serviceWorker.controller) { fail('service worker'); return; }
 
     // A draft the page kept for an unsaved log could be put back into the log box and saved with it.
@@ -115,7 +109,6 @@
     // Only a game that already has a log ("Edit your logs"): saving a game without one would make one.
     const opener = await waitFor(findOpener, 6000);
     if (!opener) { fail(anyOpener() ? 'log button state' : 'log button'); return; }
-    // Journal time is only ever added to a game that has a log; a Mark as choice may create one.
     const newLog = logState(opener) === 'new';
     if (newLog && !statusMode) { fail('no log'); return; }
 
@@ -136,8 +129,6 @@
     gameId = ids && ids.length ? ids[ids.length - 1] : null;
     if (!gameId) { fail('log form'); return; }
 
-    // The log's values as the box shows them, named as the save request names them; the app lets the save out only
-    // if it carries exactly these. null: not found on the page, and the app refuses the save.
     const inForm = (sel) => [...modal.querySelectorAll(sel)].filter((el) => !el.closest('#playthrough-modal'));
     const one = (sel) => inForm(sel)[0] || null;
     const flag = (el) => (el ? String(el.type === 'checkbox' || el.type === 'radio' ? el.checked : el.value) : null);
@@ -181,16 +172,12 @@
     // The box is filled from two answers the app counts (its editor and its data). Then it must show a status and
     // stop changing, so the values compared later are the log Backloggd has, not the box's empty defaults.
     if (!(await waitFor(() => (window.__logBoxRendered || 0) > 0 && (window.__logBoxData || 0) > 0, 10000))) { fail('log box load'); return; }
-    // The app sets the quick editor for the run; any other editor is not one these checks know.
     const editorType = one('input[name="editor_type"]') || one('input#editor_type');
     if (!editorType || editorType.value !== 'quick') { fail('editor mode'); return; }
     const boxSig = () => JSON.stringify([readLog(), guarded()]);
-    // Both answers are in by now, so only the page's own drawing is left to wait out. A value that still changes
-    // later is caught before Save (moved()) and by the app's check of the save against Backloggd's data.
     if ((await settle(boxSig, 500, 10000)) === null) { fail('log box moving'); return; }
     const log = readLog();
     const before = guarded();
-    // The playthrough's "Sync sessions" box, which the run may tick itself (see below).
     const SYNC = 'playthrough-use-sessions-time';
     let syncTurnedOn = false;
     const moved = () => {
@@ -200,7 +187,6 @@
     };
 
     const findSaves = () => [...modal.querySelectorAll('button.save-log')].filter((b) => visible(b) && b.type === 'button' && !b.disabled);
-    // Step 2, called by the app once it has written down what the save is for. One press at most.
     const installCommit = (stillGood) => {
       let committed = false;
       const commit = () => {
@@ -224,8 +210,6 @@
       return cover ? cover.value : null;
     };
 
-    // A Mark as choice: picked in the box the way a person would, then the same Save. Only the status, the picked
-    // toggles and, after a status, the "played" toggle may change.
     if (statusMode) {
       // The box must be in the state its log button says: a new log shows playthrough -1, no log id
       // and a "Create Log" button; an existing log none of those.
@@ -365,7 +349,6 @@
       await sleep(30);
       frame.dispatchEvent(new PointerEvent('pointerup', pointer(at(2, 0))));
       frame.dispatchEvent(new MouseEvent('mouseup', at(2, 0)));
-      // Within 3 s exactly one new event, in this day's cell.
       if (!(await waitFor(() => allEvents() > before, 3000))) { unsupported('new session'); return; }
       if ((await settle(calSig, 500, 3000)) === null) { fail('calendar loading'); return; }
       found = sessions();
@@ -373,8 +356,6 @@
       if (found.more || found.events.length !== 1 || allEvents() - before !== 1) { fail('new session twice'); return; }
       newSession = true;
     }
-    // Several sessions: the first one that starts on the day, in the calendar's order. None starts on
-    // the day: the session from an earlier day that runs over it (a continuation piece here).
     const starting = found.events.filter((e) => e.classList.contains('fc-event-start'));
     const event = starting[0] || found.events[0];
     const continued = !newSession && starting.length === 0;
@@ -392,7 +373,6 @@
     const dialogFields = () => [...document.querySelectorAll('#playthrough-modal input, #playthrough-modal textarea, #playthrough-modal select')]
       .filter((el) => !skipType(el));
     const dialogSig = () => JSON.stringify(dialogFields().map((el) => [el.id || el.name, fieldValue(el)]));
-    // The dialog's answer is in (counted above); the app checks the save against that answer too.
     if ((await settle(dialogSig, 500, 8000)) === null || !dialog()) { fail('session dialog moving'); return; }
     if ((window.__dateModalLoaded || 0) - loadedBefore !== 1) { fail('session dialog loaded twice'); return; }
     const hours = q('#play_date_hours');
@@ -418,14 +398,11 @@
     };
     const day = dialogDay();
     if (!day) { fail('session day unreadable'); return; }
-    // The app checks a continuation's days against Backloggd's own data; here it must start earlier.
     if (continued ? !(day < opts.date) : day !== opts.date) { fail('session date', { dialogDate: day }); return; }
     const sessionId = sessionIdOf();
     if (!sessionId) { fail(newSession ? 'new session id' : 'session id'); return; }
     mark('session');
 
-    // Everything else in the dialog (start and finish boxes, note, tags, privacy, its day and id)
-    // must keep the value it loaded with.
     const others = () => {
       const out = {};
       const seen = {};
@@ -454,8 +431,6 @@
       post({ ok: true, already: true, current, sessionId, continued });
       return;
     }
-    // After an "add it yourself" notice: a session holding at least the told minutes has them (the
-    // user typed them in), so only play since the notice goes in; none since means nothing to save.
     let add = opts.add;
     const toldThere = !newSession && opts.told > 0 && current >= opts.told;
     if (toldThere) {

@@ -84,14 +84,11 @@ public static class Format
 {
     static readonly CultureInfo En = CultureInfo.GetCultureInfo("en-US");
 
-    // No-break spaces: "1h 35m" never wraps apart.
     const char Nbsp = '\u00A0';
 
     public static string Played(TimeSpan t) =>
         t.TotalHours >= 1 ? $"{(int)t.TotalHours}h{Nbsp}{t.Minutes}m" : $"{t.Minutes}m";
 
-    // "<Game> closed, 1h 35m": the play time stays on the line with "closed,".
-    // Under a minute reads as such here, not "0m" (Tracked games keeps "0m").
     public static string Closed(string name, TimeSpan played) =>
         $"{name} closed,{Nbsp}{(played < TimeSpan.FromMinutes(1) ? $"under{Nbsp}a{Nbsp}minute" : Played(played))}";
 
@@ -99,14 +96,11 @@ public static class Format
 
     public static string BackloggdDate(DateOnly d) => d.ToString("MMM d, yyyy", En);
 
-    // "Nov 9" in the current year, "Nov 9, 2025" otherwise, blank when unknown.
     public static string Added(DateTime added, DateTime today) =>
         added == DateTime.MinValue ? "" : added.ToString(added.Year == today.Year ? "MMM d" : "MMM d, yyyy", En);
 
     public static string Day(DateOnly day, DateTime today) => Added(day.ToDateTime(TimeOnly.MinValue), today);
 
-    // How long ago a popup was missed: "Just now", "5 min ago", "Today 14:05", "Yesterday 21:40",
-    // then the day as Added writes it.
     public static string When(DateTime at, DateTime now)
     {
         var ago = now - at;
@@ -117,7 +111,6 @@ public static class Format
         return Added(at, now);
     }
 
-    // The tray icon's tooltip; Windows cuts it at 63 characters.
     public static string TrayText(bool paused, int missed)
     {
         var notes = new List<string>();

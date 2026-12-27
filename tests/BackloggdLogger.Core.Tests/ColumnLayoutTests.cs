@@ -4,7 +4,6 @@ namespace BackloggdLogger.Core.Tests;
 
 public class ColumnLayoutTests
 {
-    // Icon, Name, Time played, Added, Backloggd, Source: the Tracked games list with Status hidden.
     static readonly ColumnSpec Icon = ColumnSpec.Fixed(32);
     static readonly ColumnSpec Time = ColumnSpec.Fixed(64);
     static readonly ColumnSpec Added = ColumnSpec.Fixed(92);
@@ -59,7 +58,6 @@ public class ColumnLayoutTests
     [Fact]
     public void A_share_under_its_minimum_is_held_at_the_minimum_and_the_rest_share_what_is_left()
     {
-        // 400 to share: by weight Backloggd would get 109, under its 120.
         var w = ColumnLayout.Fit(32 + 64 + 92 + 400, Tracked);
         Assert.Equal(120, w[4]);
         Assert.True(w[5] >= 100);
@@ -95,11 +93,9 @@ public class ColumnLayoutTests
     [Fact]
     public void Hidden_columns_leave_their_width_to_the_others()
     {
-        // Source hidden.
         var w = ColumnLayout.Fit(988, new[] { Icon, Name, Time, Added, Backloggd });
         Assert.Equal(988, w.Sum());
         Assert.Equal(new[] { 32, 500, 64, 92, 300 }, w);
-        // Only the icon and Name shown.
         Assert.Equal(new[] { 32, 668 }, ColumnLayout.Fit(700, new[] { Icon, Name }));
     }
 

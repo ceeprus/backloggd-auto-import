@@ -4,11 +4,8 @@ namespace BackloggdLogger.Core;
 
 public enum MissedKind { Start, AfterClose, Status, Notice }
 
-// What a notice's first button did, so the same notice can be shown again after a restart.
 public enum MissedAction { None, OpenLog, OpenFolder, OpenUrl, SignIn }
 
-// A popup that went away without an answer: it timed out, a fullscreen game hid it, or the app
-// closed it. It holds what the popup showed and what its buttons need to work again.
 public sealed class MissedPopup
 {
     public string Id { get; set; } = "";
@@ -18,16 +15,12 @@ public sealed class MissedPopup
     public string Body { get; set; } = "";
     public DateTime At { get; set; }
 
-    // The session day the question's answers are applied with.
     public DateOnly? SessionStart { get; set; }
 
     public MissedAction Action { get; set; }
 
-    // The file an Open folder notice points at.
     public string? ActionPath { get; set; }
 
-    // The list's short text. A notice about a game says what to do (its body); the row already
-    // names the game. A notice about the app itself is named by its title.
     [JsonIgnore]
     public string What => Kind switch
     {
@@ -50,7 +43,6 @@ public sealed class MissedPopups
 
     List<MissedPopup> _items = new();
 
-    // Newest first.
     public List<MissedPopup> Items
     {
         get => _items;
@@ -60,7 +52,6 @@ public sealed class MissedPopups
     [JsonIgnore]
     public int Count => _items.Count;
 
-    // Raised after the queue's content changed.
     public event Action? Changed;
 
     public MissedPopup? Find(string id) => _items.Find(m => m.Id == id);
@@ -95,7 +86,6 @@ public sealed class MissedPopups
         if (gone > 0) Changed?.Invoke();
     }
 
-    // Drops entries past the age or the cap, and those of games that are gone or set to Never.
     internal void Prune(IReadOnlyDictionary<string, GameRecord> games, DateTime now)
     {
         var before = _items.Count;
@@ -107,7 +97,6 @@ public sealed class MissedPopups
     void Trim(DateTime now)
     {
         _items.RemoveAll(m => now - m.At > MaxAge);
-        // A stable sort: entries of the same moment keep their order.
         var sorted = _items.OrderByDescending(m => m.At).Take(Cap).ToList();
         _items.Clear();
         _items.AddRange(sorted);

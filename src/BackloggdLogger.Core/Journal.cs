@@ -8,12 +8,8 @@ public static partial class Journal
 {
     public const int MaxTries = 3;
 
-    // Raised when a build fixes what made journal runs fail; stored days get their tries back once.
-    // 2: quick editor forced, looser log fit, tolerant totals (2026-11-11).
     public const int FormatVersion = 2;
 
-    // Runs a pass may lose to a game starting or the screen getting busy before the day waits for
-    // the next pass, so a flapping gate can't open the browser view over and over.
     public const int MaxStopsPerPass = 3;
 
     [GeneratedRegex(@"^[a-z0-9][a-z0-9-]*$")]
@@ -26,8 +22,6 @@ public static partial class Journal
     public static bool Eligible(GameRecord g) =>
         !g.IsEmulator && IsSlug(g.Slug) && g.Status is GameStatus.Playing or GameStatus.Finished or GameStatus.Dropped;
 
-    // The body of the notice for the days of one game that the app could not add. Unconfirmed: a
-    // save was sent for one of them and Backloggd never answered, so the time may be there already.
     public static string NoticeBody(IReadOnlyList<(DateOnly Date, int Minutes, bool Unconfirmed)> days, DateTime today)
     {
         var sorted = days.OrderBy(d => d.Date).ToList();
@@ -48,40 +42,32 @@ public static partial class Journal
         parts.Count == 1 ? parts[0] : string.Join(", ", parts.Take(parts.Count - 1)) + " and " + parts[^1];
 }
 
-// What keeps a run from starting: any game running (tracked or not), a busy screen, an open Backloggd window,
-// or one of the app's own windows in front (the hidden browser view could pull focus from it).
 public readonly record struct JournalGate(bool GameRunning, bool ScreenBusy, bool WindowOpen, bool AppInFront)
 {
     public bool Blocked => GameRunning || ScreenBusy || WindowOpen || AppInFront;
 }
 
-// Already/AlreadyMinutes: the total an unconfirmed save set and the minutes it added; AlreadySession: its session
-// id ("new" for one the run made). Told: minutes the user was told to add by hand. Status: the app's status.
 public sealed record JournalJob(string GameId, string Slug, DateOnly Date, int Add, int? Already, int AlreadyMinutes = 0, GameStatus Status = GameStatus.Playing, int Told = 0,
     string? AlreadySession = null)
 {
-    // A rerun after an unconfirmed save opened another session than the one that save was for.
-    public bool TriedSessionChanged(string? sessionId) =>
-        Already is not null && AlreadySession is { } tried && tried != "new" && tried != sessionId;
+    public const string PageMadeSession = "new";
 
-    // After an "add it yourself" notice, an existing session that holds at least the told minutes
-    // has the told part already (the user typed it in): only play since the notice is added.
+    public static bool IsPageMadeId(string id) => id.StartsWith('-');
+
+    public bool TriedSessionChanged(string? sessionId) =>
+        Already is not null && AlreadySession is { } tried && tried != PageMadeSession && tried != sessionId;
+
     public bool ToldThere(int sessionMinutes, bool newSession) => Told > 0 && !newSession && sessionMinutes >= Told;
 
-    // The minutes a run adds to a session holding sessionMinutes: all pending, or what was played
-    // since the notice when the told part is there.
     public int AddFor(int sessionMinutes, bool newSession) => ToldThere(sessionMinutes, newSession) ? Add - Told : Add;
 }
 
 public enum JournalOutcomeKind { Saved, Already, Unsupported, Failed, Stopped, Covered }
 
-// Target: the session total the run set before it pressed Save (null when it never pressed it).
-// Activated: the hidden window got focus during the run.
 public sealed record JournalOutcome(JournalOutcomeKind Kind, string? Step = null, int? Target = null)
 {
     public bool Activated { get; init; }
 
-    // A confirmed Mark as save: the status and Playing toggle it sent (for the app's own record).
     public string? SavedStatus { get; init; }
 
     public bool? SavedPlaying { get; init; }
@@ -89,23 +75,16 @@ public sealed record JournalOutcome(JournalOutcomeKind Kind, string? Step = null
     public static JournalOutcome Saved(int target) => new(JournalOutcomeKind.Saved, null, target);
     public static readonly JournalOutcome Already = new(JournalOutcomeKind.Already);
 
-    // The user added the time by hand after a notice, and nothing was played since: nothing saved,
-    // the pending minutes count as handled.
     public static JournalOutcome Covered(int sessionMinutes, int told) =>
         new(JournalOutcomeKind.Covered, $"already there after a notice (session {sessionMinutes}m, told {told}m)");
 
-    // A save after a notice whose told part was already in the session: the told minutes count as
-    // the user's, the rest as sent by the app.
     public bool ToldThere { get; init; }
     public static JournalOutcome Unsupported(string step) => new(JournalOutcomeKind.Unsupported, step);
     public static JournalOutcome Failed(string step, int? target = null) => new(JournalOutcomeKind.Failed, step, target);
 
-    // The run was stopped before it pressed Save (a game started): not the site's fault, so not a try.
     public static readonly JournalOutcome Stopped = new(JournalOutcomeKind.Stopped);
 }
 
-// One run's Save state. Once Save is about to be pressed, anything but a confirmed save ends as
-// Failed(step, target), so the next run checks the session before adding again.
 public sealed class JournalRun
 {
     bool _messageTaken;
@@ -123,8 +102,6 @@ public sealed class JournalRun
 
     int? _committing;
 
-    // The page is being asked to press Save. Until it answers, the run may end (a deadline, focus,
-    // a browser crash), and then Save may have been pressed: the target is kept.
     public void Committing(int target) => _committing = target;
 
     public bool IsCommitting => _committing is not null;
@@ -135,11 +112,9 @@ public sealed class JournalRun
         _committing = null;
     }
 
-    // The run's end as the traffic saw it. A save that went out (sentTarget), or may have, keeps the target; a
-    // refused save with nothing out drops it.
     public JournalOutcome Close(JournalOutcome outcome, JournalTraffic traffic, int? target)
     {
-        var mayBeOut = traffic.SaveSent || traffic.MaybeSent;
+        var mayBeOut = traffic.SaveSent || traffic.SaveMayHaveGoneOut;
         return Close(outcome, mayBeOut ? target : null, refused: traffic.Refused is not null && !mayBeOut);
     }
 
@@ -162,17 +137,12 @@ public static class JournalEditorMode
 
     public const string Quick = "quick";
 
-    // existing: the cookie's value before the run, null when there was none. Switch: set quick for
-    // the run. Restore: what to put back at the end (null: delete the cookie), or nothing to do.
     public static (bool Switch, bool Restore, string? RestoreValue) Plan(string? existing) =>
         existing == Quick ? (false, false, null) : (true, true, existing);
 }
 
-// The give-up notice for one game: every day of it the user has not been told about yet.
 public sealed record JournalNotice(GameRecord Game, IReadOnlyList<PlayDay> Days);
 
-// One pass sends every pending day once, oldest first; a failed day waits for the next pass, never a retry loop.
-// saveChecked writes the state and says whether it reached the file; Prepare needs that before Save is pressed.
 public sealed class JournalScheduler(AppState state, Action save, Func<bool>? saveChecked = null)
 {
     readonly HashSet<(string, DateOnly)> _tried = new();
@@ -183,8 +153,6 @@ public sealed class JournalScheduler(AppState state, Action save, Func<bool>? sa
 
     public bool Due { get; private set; }
 
-    // A kick during a run waits for its Finish, and then only opens the pass again: the stop count
-    // and the days that reached it stay, so a gate that keeps flapping can't restart them.
     public void Kick()
     {
         if (_inFlight is not null)
@@ -217,8 +185,6 @@ public sealed class JournalScheduler(AppState state, Action save, Func<bool>? sa
         return _inFlight;
     }
 
-    // A game's days a pass may offer. While one has an unconfirmed save, only that day runs: a session covering several
-    // days would get another day's time on top, and the unconfirmed day could no longer tell whether its save landed.
     static IEnumerable<PlayDay> Offered(GameRecord g)
     {
         var pending = g.PendingJournal;
@@ -226,14 +192,12 @@ public sealed class JournalScheduler(AppState state, Action save, Func<bool>? sa
         return unconfirmed is null ? pending : [unconfirmed];
     }
 
-    // Right before Save: the total it will set is written down first, so a save whose answer is lost is checked next
-    // time instead of added twice. sessionId: the session the save is for (a page-made id is kept as "new").
     public bool Prepare(JournalJob job, int target, string? sessionId = null)
     {
         if (Day(job) is not { } day) return false;
         day.TriedTotal = target;
         day.TriedMinutes = job.Add;
-        day.TriedSession = sessionId is null ? null : sessionId.StartsWith('-') ? "new" : sessionId;
+        day.TriedSession = sessionId is null ? null : JournalJob.IsPageMadeId(sessionId) ? JournalJob.PageMadeSession : sessionId;
         if (saveChecked is null)
         {
             save();
@@ -243,7 +207,6 @@ public sealed class JournalScheduler(AppState state, Action save, Func<bool>? sa
         catch (Exception) { return false; }
     }
 
-    // Applies a run's outcome to its day. True when this failure was the last try.
     public bool Finish(JournalJob job, JournalOutcome outcome)
     {
         try { return Apply(job, outcome); }
@@ -274,13 +237,10 @@ public sealed class JournalScheduler(AppState state, Action save, Func<bool>? sa
                 Credit(day, job.Add);
                 break;
             case JournalOutcomeKind.Already:
-                // The earlier save had landed; play added since then goes in this same pass.
                 Credit(day, day.TriedMinutes);
                 _tried.Remove((job.GameId, job.Date));
                 break;
             case JournalOutcomeKind.Covered:
-                // Typed in by the user after a notice: counted as sent (not as sent by the app), and
-                // play added since then goes in this same pass.
                 Restore(day, job);
                 Credit(day, job.Add, byApp: false);
                 _tried.Remove((job.GameId, job.Date));
@@ -314,8 +274,6 @@ public sealed class JournalScheduler(AppState state, Action save, Func<bool>? sa
         return !wasGivenUp && day.GaveUp;
     }
 
-    // Days given up on that the user has not been told about, one notice per game. Play added to
-    // such a day later is told again, so it never goes missing without a word.
     public IReadOnlyList<JournalNotice> TakeNotices()
     {
         var notices = new List<JournalNotice>();
@@ -333,7 +291,6 @@ public sealed class JournalScheduler(AppState state, Action save, Func<bool>? sa
     PlayDay? Day(JournalJob job) =>
         state.Games.TryGetValue(job.GameId, out var g) ? g.Sessions.FirstOrDefault(d => d.Date == job.Date) : null;
 
-    // A run that never pressed Save leaves the day as it found it.
     static void Restore(PlayDay day, JournalJob job)
     {
         day.TriedTotal = job.Already;
@@ -357,45 +314,34 @@ public sealed class JournalScheduler(AppState state, Action save, Func<bool>? sa
 
 public enum JournalScriptKind { Ready, Already, Unsupported, Failed, StatusReady, Covered }
 
-// The one message journal.js posts when it ends. Ready: the session holds the new time and the log
-// box waits for Save; Log holds the log's values as the page showed them when the box opened.
 public sealed record JournalScriptResult(JournalScriptKind Kind, string Step, string? GameId = null, int? Target = null, string? Error = null)
 {
     public int? Current { get; init; }
 
-    // The session id the dialog showed (#play-date-id).
     public string? SessionId { get; init; }
 
     public IReadOnlyDictionary<string, string?> Log { get; init; } = new Dictionary<string, string?>();
 
-    // The dialog's "start" or "finish" box was ticked.
     public bool SessionBoxes { get; init; }
 
-    // A Mark as run: the log box's values after the picks were made (Log holds them before).
     public IReadOnlyDictionary<string, string?> After { get; init; } = new Dictionary<string, string?>();
 
-    // A Mark as run on a game with no log: the box's log id and its one save button's label.
     public bool NewLog { get; init; }
 
     public string? LogId { get; init; }
 
     public string? SaveLabel { get; init; }
 
-    // The log box's checked cover choice, sent as log[override_cover_id] (null: none checked).
     public string? CoverId { get; init; }
 
-    // The script made the session itself (the day had none), under this playthrough (#current_playthrough).
     public bool NewSession { get; init; }
 
     public string? PlaythroughId { get; init; }
 
-    // The script ticked the playthrough's "Sync sessions" box; it edits a session from an earlier day
-    // that covers this one.
     public bool SyncTurnedOn { get; init; }
 
     public bool Continued { get; init; }
 
-    // The session held the minutes a notice told the user to add: the script added only the rest.
     public bool ToldThere { get; init; }
 
     public static JournalScriptResult Parse(string json)
@@ -474,12 +420,8 @@ public sealed record JournalScriptResult(JournalScriptKind Kind, string Step, st
     static bool True(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
 }
 
-// What the second script (the one that presses Save) answered. Anything unreadable counts as
-// pressed: the run can't tell, so it is treated as a save that may have gone out.
 public sealed record JournalCommitResult(bool Pressed, string Step)
 {
-    // Runs the commit script with a time limit. A script that doesn't answer in time, or fails, may
-    // have pressed Save: it counts as pressed.
     public static async Task<JournalCommitResult> RunAsync(Func<Task<string>> execute, TimeSpan limit)
     {
         Task<string> run;
@@ -514,11 +456,8 @@ public sealed record JournalCommitResult(bool Pressed, string Step)
     }
 }
 
-// The request bodies the hidden window checks. JSON is flattened to the bracket keys a form would use
-// (log[status], dates[1][0][hours]).
 public static partial class JournalRequest
 {
-    // A short, log-safe view of a request body: printable ASCII kept, everything else as \xNN.
     public static string Printable(byte[] body, int max)
     {
         var sb = new System.Text.StringBuilder();
@@ -529,8 +468,6 @@ public static partial class JournalRequest
 
     [GeneratedRegex(@"^dates\[([^\]]+)\]\[(\d+)\]\[([A-Za-z_]+)\]$")]
     private static partial Regex DateKey();
-
-
 
     // Only urlencoded bodies, as every request the page sends is: anything else could be read
     // differently here and by the site, so it is unreadable (null).
@@ -558,7 +495,6 @@ public static partial class JournalRequest
 
     static string Unescape(string s) => Uri.UnescapeDataString(s.Replace('+', ' '));
 
-    // "2026-11-08", "2026-11-08T00:00:00..." or "Nov 8, 2026".
     public static DateOnly? ParseDate(string? s)
     {
         s = s?.Trim();
@@ -568,8 +504,7 @@ public static partial class JournalRequest
         return DateOnly.TryParseExact(s, ["MMM d, yyyy", "MMMM d, yyyy"], CultureInfo.GetCultureInfo("en-US"), DateTimeStyles.None, out var d) ? d : null;
     }
 
-    // A day as the dialog's request writes it, "Nov 8" with no year. The year is the anchor's, except across the new year:
-    // a December day beside a January anchor is the year before, a January day beside a December one the year after.
+    // A day as the dialog's request writes it, "Nov 8" with no year.
     public static DateOnly? ParseDay(string? s, DateOnly anchor)
     {
         if (ParseDate(s) is { } full) return full;
@@ -583,7 +518,7 @@ public static partial class JournalRequest
         return DateOnly.FromDateTime(new DateTime(year, 1, 1)).AddMonths(md.Month - 1).AddDays(md.Day - 1) is var d && d.Month == md.Month ? d : null;
     }
 
-    // '' is 0 (a session with hours and no minutes); anything but a whole number is null.
+    // '' is 0 (a session with hours and no minutes).
     static int? Whole(string? s)
     {
         s = s?.Trim() ?? "";
@@ -597,7 +532,6 @@ public static partial class JournalRequest
         return hits.Count == 1 ? hits[0].Value : null;
     }
 
-    // The two requests a run may send. Group 2 of the save is the game id.
     [GeneratedRegex(@"^https://(www\.)?backloggd\.com/api/user/\d+/log/(\d+)/?(\?.*)?$")]
     public static partial Regex SaveEndpoint();
 
@@ -607,7 +541,7 @@ public static partial class JournalRequest
     [GeneratedRegex(@"^https://(www\.)?backloggd\.com/users/sign_in")]
     public static partial Regex SignIn();
 
-    // The log box: its editor HTML (a POST with editor_type=quick) and its data (a GET). Group 2 is the game id.
+    // The log box: its editor HTML (a POST with editor_type=quick) and its data (a GET).
     [GeneratedRegex(@"^https://(www\.)?backloggd\.com/render-editor/(\d+)/?(\?.*)?$")]
     public static partial Regex RenderEndpoint();
 
@@ -620,18 +554,12 @@ public static partial class JournalRequest
     // Sent with every save; empty in a normal one (an empty list is left out, null is sent as "").
     static readonly HashSet<string> DeletedKeys = ["deleted_dates", "deleted_playthroughs", "deleted_library_entries", "deleted_edition_time_entries"];
 
-
-
-
     // The fields of the edited date entry as read live on 2026-11-09; any other one is refused.
     static readonly HashSet<string> EntryKeys = ["id", "range_start_date", "range_end_date", "edited", "status", "note", "hours", "minutes", "start_date", "finish_date", "privacy"];
 
-    // Entry fields that must come back as the dialog request had them (entry field, play_data field).
     static readonly (string Entry, string Dialog)[] SameAsDialog =
         [("note", "note"), ("status", "status"), ("privacy", "privacy"), ("start_date", "start_date"), ("finish_date", "finish_date")];
 
-    // The /open-date-modal/ requests the run saw: exactly one, for the job's day, for a session whose time is the one the
-    // dialog showed. Returns the failure step or the session. covering: it started before the day and runs over it.
     public static (string? Step, JournalDialog? Dialog) CheckDialog(IReadOnlyList<List<KeyValuePair<string, string>>?> requests, DateOnly date, int current, string? pageSessionId = null, bool covering = false)
     {
         if (requests.Count != 1) return ($"session request count {requests.Count}", null);
@@ -654,8 +582,7 @@ public static partial class JournalRequest
         return (null, new JournalDialog(id.Trim(), values));
     }
 
-    // A session the run makes for an empty day: a negative (page-made) id, under a playthrough of the log, on a day no
-    // loaded session covers. That is Backloggd's own word the day is empty, so a save that already landed gets no twin.
+    // Backloggd gives a session the page just made a negative id.
     public static string? CheckNewSession(JournalLogData? data, DateOnly date, string? playthroughId, string? sessionId)
     {
         if (data is null) return "log data unreadable";
@@ -709,8 +636,6 @@ public static partial class JournalRequest
     [GeneratedRegex(@"^dates\[([^\]]+)\]\[(\d+)\]\[tags\]\[\]$")]
     private static partial Regex TagKey();
 
-    // The game must be logged in the app (Playing, Finished or Dropped). Backloggd's status isn't mapped against it; the
-    // box only has to show what the loaded log data says, so an empty status passes only when the data's is empty too.
     public static string? LogFits(GameStatus app, IReadOnlyDictionary<string, string?> log, string? loadedStatus)
     {
         if (app is not (GameStatus.Playing or GameStatus.Finished or GameStatus.Dropped)) return $"app status {app}";
@@ -740,8 +665,6 @@ public static partial class JournalRequest
     [GeneratedRegex(@"^log\[([A-Za-z_]+)\]$")]
     private static partial Regex LogKey();
 
-    // The log save against what the run knows: the game id, exactly one edited journal date, every other value as loaded
-    // except the played totals (up by exactly the minutes added), and no key outside the captured set. Null: it may go.
     public static string? CheckSave(List<KeyValuePair<string, string>>? fields, JournalExpect x)
     {
         if (fields is null) return "request body unreadable";
@@ -749,7 +672,6 @@ public static partial class JournalRequest
         // A tag list repeats its key once per tag (dates[..][..][tags][]); any other key appears once.
         if (fields.Where(f => !TagKey().IsMatch(f.Key)).GroupBy(f => f.Key).FirstOrDefault(g => g.Count() > 1) is { } twice) return $"request {Short(twice.Key)} twice";
 
-        // Every key is one of the captured ones; deleted_* only when empty.
         foreach (var f in fields)
         {
             if (DeletedKeys.Contains(f.Key))
@@ -781,16 +703,13 @@ public static partial class JournalRequest
         var byKey = entries[0].GroupBy(e => e.M.Groups[3].Value).ToList();
         if (byKey.FirstOrDefault(g => !EntryKeys.Contains(g.Key)) is { } extra) return $"request dates: unknown field {Short(extra.Key)}";
         var entry = byKey.ToDictionary(g => g.Key, g => g.First().Field.Value);
-        // The whole captured set: a field left out could be cleared by the site.
         if (EntryKeys.FirstOrDefault(k => !entry.ContainsKey(k)) is { } missing) return $"request dates: {missing} missing";
-        // Tags go as a list (one dates[..][..][tags][] per tag, in order), only for this entry.
         var tagFields = fields.Select(f => (Field: f, M: TagKey().Match(f.Key))).Where(e => e.M.Success).ToList();
         if (tagFields.Any(e => (e.M.Groups[1].Value, e.M.Groups[2].Value) != entries[0].Key)) return "request dates: tags of another entry";
         var tagsSent = tagFields.Select(e => e.Field.Value).ToList();
         string? E(string k) => entry.TryGetValue(k, out var v) ? v : null;
         if (E("edited")?.Trim().ToLowerInvariant() is not ("true" or "1")) return "request dates: not edited";
         if (E("id")?.Trim() != x.Dialog.Id) return "request dates: session id";
-        // A session from an earlier day keeps its own start; any other starts on the day.
         var startDay = x.Continued ? x.Data?.Session(x.Dialog.Id)?.Start : x.Date;
         if (startDay is null || ParseDate(E("range_start_date")) != startDay) return "request dates: day";
         var h = Whole(E("hours"));
@@ -803,7 +722,7 @@ public static partial class JournalRequest
             // The dialog's Save always sets the status to 5 (read from Backloggd's handler); it was
             // empty or 5 before. Any other status must stay.
             if (k == "status" && sent.Trim() == "5" && had.Trim() is "" or "5") continue;
-            // Dates may be written two ways ("2026-11-08", "Nov 8, 2026", "Nov 8"); a mismatch names both.
+            // Dates may be written two ways ("2026-11-08", "Nov 8, 2026", "Nov 8").
             if (k is "start_date" or "finish_date" && ParseDay(sent, x.Date) is { } sd && ParseDay(had, x.Date) is { } hd && sd == hd) continue;
             if (!SameValue(sent, had)) return $"request dates: {k} \"{Short(sent)}\", dialog had \"{Short(had)}\"";
         }
@@ -828,18 +747,15 @@ public static partial class JournalRequest
         }
         else
         {
-            if (x.Dialog.Id.StartsWith('-')) return "request dates: session id negative";
+            if (JournalJob.IsPageMadeId(x.Dialog.Id)) return "request dates: session id negative";
             if (!(data.PlayDates.TryGetValue(playthroughId, out var held) && held.Contains(x.Dialog.Id)))
                 return $"request dates: playthrough {Short(playthroughId)} doesn't hold session {Short(x.Dialog.Id)}";
             if (x.Continued && CheckCovering(data, x.Date, x.Dialog.Id) is { } notCovered) return $"request dates: {notCovered}";
         }
-        // The session's tags as Backloggd has them, same items in the same order; none for a new one.
         var tagsHad = x.NewSessionPlaythrough is not null ? [] : data.Session(x.Dialog.Id)?.Tags;
         if (tagsHad is null) return "request dates: session tags unreadable in the log data";
         if (!tagsSent.SequenceEqual(tagsHad)) return $"request dates: tags [{Short(string.Join(",", tagsSent))}] sent, [{Short(string.Join(",", tagsHad))}] in the log data";
 
-        // Playthroughs: every value as loaded; the session's playthrough's played time rises by the
-        // minutes added when it adds up its sessions.
         var added = x.Target - x.Current;
         foreach (var group in fields.Select(f => (Field: f, M: PlaythroughKey().Match(f.Key))).Where(e => e.M.Success).GroupBy(e => e.M.Groups[1].Value))
         {
@@ -889,8 +805,6 @@ public static partial class JournalRequest
             }
         }
 
-        // The log: every value as loaded; its totals rise by the minutes added when it takes its
-        // time from the sessions (time_source 1).
         var log = fields.Select(f => (Field: f, M: LogKey().Match(f.Key))).Where(e => e.M.Success).ToDictionary(e => e.M.Groups[1].Value, e => e.Field.Value);
         if (log.Count > 0)
         {
@@ -918,7 +832,6 @@ public static partial class JournalRequest
         var sm = sent.GetValueOrDefault(minutesKey);
         var hh = had.GetValueOrDefault(hoursKey);
         var hm = had.GetValueOrDefault(minutesKey);
-        // Sent as loaded, whatever the format: unchanged.
         if (sh is not null && sm is not null && SameData(sh, hh) && SameData(sm, hm)) return null;
         var raw = $"{hoursKey} {sh}/{sm} sent, {hh}/{hm} loaded";
         var oldTotal = Amount(hh) * 60 + Amount(hm);
@@ -945,7 +858,6 @@ public static partial class JournalRequest
         return Math.Abs(newTotal.Value - (sessions.Value + added)) < 0.5m ? null : $"{raw}, expected {sessions + added:0.#}m";
     }
 
-    // A total's part: a non-negative decimal, empty (or JSON null) as 0; anything else null.
     internal static decimal? Amount(string? s)
     {
         s = s?.Trim() ?? "";
@@ -953,8 +865,6 @@ public static partial class JournalRequest
         return decimal.TryParse(s, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var v) && v >= 0 ? v : null;
     }
 
-    // A sent value against the loaded JSON value: the same text (line ends aside), the same number,
-    // the same yes/no, or empty for a JSON null.
     internal static bool SameData(string sent, string? loaded)
     {
         var a = sent.Replace("\r\n", "\n").Trim();
@@ -1001,7 +911,6 @@ public static partial class JournalRequest
         _ => false,
     };
 
-    // Equal text, the same day in two spellings, or the same yes/no.
     static bool SameValue(string a, string b)
     {
         a = a.Trim();
@@ -1021,21 +930,14 @@ public static partial class JournalRequest
     };
 }
 
-// The session as the dialog's /open-date-modal/ request named it: its id and every play_data field.
 public sealed record JournalDialog(string Id, IReadOnlyDictionary<string, string?> Values);
 
-// The one save a run may send, set right before Save. Current: the session's minutes before; Data: the log data
-// loaded before Save (null: no save goes out); NewSessionPlaythrough: set when the run made the session itself.
 public sealed record JournalExpect(
     string GameId, DateOnly Date, int Current, int Target, JournalDialog Dialog, bool SessionBoxes, JournalLogData? Data,
     string? CoverId = null, string? NewSessionPlaythrough = null, bool SyncTurnedOn = false, bool Continued = false);
 
-// One session of the loaded log data: its id, playthrough, days (range_end_date exclusive), time,
-// and tags in order (null when they aren't plain values).
 public sealed record JournalSession(string Id, string PlaythroughId, DateOnly? Start, DateOnly? End, string Hours, string Minutes, IReadOnlyList<string>? Tags);
 
-// The log data the log box loads (GET /log/edit/<gameId>): the log's and each playthrough's values as text (JSON
-// null is "", true/false stay words). PlayDates: each playthrough's session ids, by playthrough id.
 public sealed record JournalLogData(
     IReadOnlyDictionary<string, string> Log, IReadOnlyList<IReadOnlyDictionary<string, string>> Playthroughs,
     IReadOnlyDictionary<string, IReadOnlySet<string>> PlayDates,
@@ -1047,7 +949,6 @@ public sealed record JournalLogData(
     // The game has no log on Backloggd: {"playthroughs":{},"most_recent_playthrough_id":null}, no game_log.
     public bool NoLog { get; init; }
 
-    // The playthrough's sessions added up in minutes; null when a time can't be read.
     public decimal? SessionSum(string playthroughId)
     {
         decimal sum = 0;
@@ -1060,7 +961,7 @@ public sealed record JournalLogData(
     }
 
     // The shape read live on 2026-11-09: the log under "game_log", the playthroughs an object keyed
-    // by playthrough id, each with that id. Anything else is unreadable (null), and no save goes out.
+    // by playthrough id, each with that id.
     public static JournalLogData? Parse(string? json)
     {
         if (string.IsNullOrWhiteSpace(json)) return null;
@@ -1097,7 +998,7 @@ public sealed record JournalLogData(
                         if (d.ValueKind != JsonValueKind.Object) return null;
                         if (d.TryGetProperty("id", out var did) && did.ValueKind is JsonValueKind.Number or JsonValueKind.String)
                             ids.Add(did.ValueKind == JsonValueKind.String ? did.GetString()! : did.GetRawText());
-                        // Its days, as range_start_date and the exclusive range_end_date; unreadable ones stay null.
+                        // Its days, as range_start_date and the exclusive range_end_date.
                         var day = Scalars(d);
                         var start = JournalRequest.ParseDate(day.GetValueOrDefault("range_start_date"));
                         var end = JournalRequest.ParseDate(day.GetValueOrDefault("range_end_date"));
@@ -1113,7 +1014,6 @@ public sealed record JournalLogData(
         catch (JsonException) { return null; }
     }
 
-    // A session's tags: plain values in order, none when absent or null; null when any isn't plain.
     static IReadOnlyList<string>? Tags(JsonElement session)
     {
         if (!session.TryGetProperty("tags", out var tags) || tags.ValueKind == JsonValueKind.Null) return [];
@@ -1146,18 +1046,14 @@ public sealed record JournalLogData(
     }
 }
 
-// Every request the hidden page makes, from any host and source, passes here. Reads go through; the only writes
-// let out are the log box's editor request, the dialog's request, and the one save that fits Expect.
 public sealed class JournalTraffic
 {
     public List<List<KeyValuePair<string, string>>?> DialogRequests { get; } = new();
 
-    // The game ids of the log box's editor requests (POST /render-editor/) and data reads (GET /log/edit/).
     public List<string> RenderedGameIds { get; } = new();
 
     public List<string> LogDataGameIds { get; } = new();
 
-    // The log data the last GET /log/edit/ answered with, as the host read it (null: unreadable).
     public JournalLogData? LogData { get; set; }
 
     public bool LogDataRead { get; set; }
@@ -1166,23 +1062,18 @@ public sealed class JournalTraffic
 
     public bool SaveSent { get; private set; }
 
-    // The first save that was refused: the run ends with it, and no later write goes out.
     public string? Refused { get; private set; }
 
-    // The run is over: nothing more goes out.
-    public bool Closed { get; set; }
+    public bool RunOver { get; set; }
 
-    // Refusing a request failed, so it may have gone out: the run keeps its total.
-    public bool MaybeSent { get; set; }
+    public bool SaveMayHaveGoneOut { get; set; }
 
-    // The page went to the sign-in page after Save was pressed.
     public bool SignInSeen { get; private set; }
 
     public List<string> Notes { get; } = new();
 
     public void Arm(JournalExpect expect) => Expect = expect;
 
-    // A Mark as save instead of a journal one: the same filter, with its own check.
     public StatusExpect? StatusExpect { get; private set; }
 
     public void ArmStatus(StatusExpect expect) => StatusExpect = expect;
@@ -1194,8 +1085,6 @@ public sealed class JournalTraffic
     // The headers that turn a POST into another method on the site (Rack's method override).
     public static readonly string[] OverrideHeaders = ["X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override"];
 
-    // read gives the Content-Type and body, called only when needed; hasHeader says whether a header is present.
-    // Returns whether the request may go out, and why not.
     public (bool Allow, string? Reason) Request(string method, string uri, Func<(string? ContentType, byte[]? Body)> read, Func<string, bool>? hasHeader = null)
     {
         var verb = (method ?? "").Trim().ToUpperInvariant();
@@ -1208,14 +1097,13 @@ public sealed class JournalTraffic
             if (verb == "GET" && JournalRequest.LogDataEndpoint().Match(uri) is { Success: true } data) LogDataGameIds.Add(data.Groups[2].Value);
             return (true, null);
         }
-        if (Closed) return Refuse("after the run", save: false);
+        if (RunOver) return Refuse("after the run", save: false);
         if (Refused is not null) return Refuse("after a refused save", save: false);
         // The site reads a query as part of the request: the two before Save and the save carry none.
         var hasQuery = uri.Contains('?');
         if (verb == "POST" && JournalRequest.RenderEndpoint().Match(uri) is { Success: true } render)
         {
             if (hasQuery) return Refuse("log box request with a query", save: false);
-            // The log box's editor: before Save only, one game, and nothing in the body but the editor type.
             if (Armed) return Refuse("log box request after Save", save: false);
             var game = render.Groups[2].Value;
             if (RenderedGameIds.Count > 0 && RenderedGameIds[0] != game) return Refuse($"log box for game {game}", save: false);
@@ -1247,7 +1135,6 @@ public sealed class JournalTraffic
         var check = Expect is { } x ? JournalRequest.CheckSave(fields, x) : JournalRequest.CheckStatusSave(fields, StatusExpect!);
         if (check is { } why)
         {
-            // The key names only, never the values: the first supervised run shows what the save carries.
             if (fields is not null) Notes.Add("save keys: " + string.Join(", ", fields.Select(f => f.Key)));
             return Refuse(why, save: true);
         }
@@ -1256,7 +1143,6 @@ public sealed class JournalTraffic
         return (true, null);
     }
 
-    // Before the save step: the log box was rendered and loaded for this game, and only for it.
     public string? CheckLogBox(string gameId)
     {
         if (RenderedGameIds.Count == 0) return "log box request not seen";

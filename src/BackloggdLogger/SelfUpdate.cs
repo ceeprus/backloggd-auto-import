@@ -12,7 +12,6 @@ static class SelfUpdate
 
     static string Old => Exe + ".old";
 
-    // Saves the latest release's exe next to this one, only when its bytes match the SHA-256 GitHub lists for it.
     public static async Task DownloadAsync(IProgress<int> progress)
     {
         var (_, _, exe) = await UpdateCheck.LatestReleaseAsync();
@@ -51,7 +50,6 @@ static class SelfUpdate
         catch (Exception ex) { Log.Write("update", "remove download: " + ex.Message); }
     }
 
-    // Puts the downloaded exe in place; on failure the old one goes back.
     public static void Swap()
     {
         File.Delete(Old);

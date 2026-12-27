@@ -14,8 +14,6 @@ public readonly record struct ColumnSpec(int Width, int Weight, int Min, int Flo
 
 public static class ColumnLayout
 {
-    // Column widths that add up to width exactly, as long as width holds the fixed columns and
-    // the flexible columns' floors. Under that, the columns are wider than the list.
     public static int[] Fit(int width, IReadOnlyList<ColumnSpec> columns)
     {
         var widths = columns.Select(c => c.Flexible ? c.Need : c.Width).ToArray();
@@ -64,7 +62,6 @@ public static class ColumnLayout
             }
             foreach (var (i, w) in flexible.Select(i => (i, At(i, low))).ToList()) widths[i] = w;
         }
-        // What rounding left over goes to the heaviest column (the first of them).
         widths[flexible.OrderByDescending(i => columns[i].Weight).First()] += room - flexible.Sum(i => widths[i]);
         return widths;
     }

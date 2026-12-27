@@ -22,7 +22,6 @@ sealed class TrayContext : ApplicationContext
 
     public TrayContext(bool updated = false)
     {
-        // No browser profile yet: the Backloggd window was never opened, so nobody signed in.
         var firstRun = !Directory.Exists(Paths.WebViewData);
         _store.BackgroundFailed = ex => Log.Write("errors", "state save failed: " + ex);
         try { _state = _store.Load(); }
@@ -57,7 +56,6 @@ sealed class TrayContext : ApplicationContext
         _windows.GameChanged = () =>
         {
             _tracked?.Refill();
-            // A game that just got its match may have a Mark as choice waiting for it.
             _journal?.KickStatus();
         };
         _coordinator.Changed += _ =>
@@ -67,7 +65,7 @@ sealed class TrayContext : ApplicationContext
         };
 
         _watcher = new GameWatcher(_state, new RegistrySteamSource(), new WindowsProcessSource(), _coordinator, new InstalledLauncherGames(), Save);
-        _journal = new JournalSync(_state, Save, SaveChecked, () => _watcher.AnyPlayRunning, () => _windows.OpenWindow is not null, JournalGaveUp, _ =>
+        _journal = new JournalSync(_state, Save, SaveChecked, () => _watcher.AnyGameOrEmulatorRunning, () => _windows.OpenWindow is not null, JournalGaveUp, _ =>
         {
             try { _tracked?.Refill(); }
             catch (Exception ex) { Log.Write("errors", "tracked games refill: " + ex); }
@@ -97,7 +95,6 @@ sealed class TrayContext : ApplicationContext
             _prompter.NotifySignIn();
         }
         Microsoft.Win32.SystemEvents.SessionEnding += OnSessionEnding;
-        // Anything left from the last run goes once nothing else is going on.
         _journal.Kick();
     }
 
@@ -105,8 +102,6 @@ sealed class TrayContext : ApplicationContext
         _prompter.NotifyJournalFailed(g,
             Journal.NoticeBody(days.Select(d => (d.Date, d.PendingMinutes, d.TriedTotal is not null)).ToList(), DateTime.Today));
 
-    // The user's click on a notice's Open log, so the window opens at once. After the app gave up on
-    // a Mark as choice, the box opens with that choice in it and the user saves it there.
     void OpenLogFor(string gameId)
     {
         if (!_state.Games.TryGetValue(gameId, out var g)) return;
@@ -118,8 +113,6 @@ sealed class TrayContext : ApplicationContext
         _windows.Open(Actions.PendingRequest(g) ?? LogRequest.OpenOnly(g.Id));
     }
 
-    // A Mark as choice the close popup was left with goes to Backloggd by itself; a game with no
-    // match keeps it until it has one, and the user is told.
     void KeepPickFor(string gameId, StatusPick pick)
     {
         var kept = _journal.KeepPick(gameId, pick);
@@ -127,8 +120,6 @@ sealed class TrayContext : ApplicationContext
         if (kept == PickKept.NoMatch && _state.Games.TryGetValue(gameId, out var g)) _prompter.NotifyPickUnmatched(g, pick);
     }
 
-    // The missed queue changed: it is saved, and the tray's count follows. The open Missed popups
-    // window follows the queue by itself.
     void MissedChanged()
     {
         Save();
@@ -153,7 +144,6 @@ sealed class TrayContext : ApplicationContext
 
     internal static string UpdatedText => $"Updated to {UpdateCheck.Current.ToString(3)}";
 
-    // Open folder shows where the file is, so the notices name only the file and stay short.
     internal static string CorruptNotice(string backup) =>
         $"Couldn't read your games and settings. The app started with an empty list. The old file is kept as {Path.GetFileName(backup)}.";
 
@@ -180,7 +170,6 @@ sealed class TrayContext : ApplicationContext
     bool _installing;
     int _downloaded;
 
-    // Downloads, swaps and restarts. A running game would lose its session to the restart, so it waits for none.
     async Task InstallUpdateAsync(string url)
     {
         if (_installing) return;
@@ -257,15 +246,12 @@ sealed class TrayContext : ApplicationContext
         catch (Exception ex) { Log.Write("errors", "open folder: " + ex); }
     }
 
-    // The state is copied here and written to disk on a worker thread, so the UI never waits for the disk.
     void Save()
     {
         try { _store.SaveInBackground(_state); }
         catch (Exception ex) { Log.Write("errors", "state save failed: " + ex); }
     }
 
-    // A save the next start will read: false when it failed, or when this session writes to
-    // state.recovered.json because state.json couldn't be read.
     bool SaveChecked()
     {
         if (_store.LoadFailed) return false;
@@ -300,12 +286,8 @@ sealed class TrayContext : ApplicationContext
         _settings.Show();
     }
 
-    // Settings saved in the window go to the state file; Pause popups and Start with Windows go
-    // through the tray items, so the menu, the tooltip and the registry stay in step.
     void ApplySettings(SettingsChoice choice)
     {
-        // The Tracked games view (columns, sort, emulators) is set in its own window, maybe while
-        // Settings was open, so the stored one is kept.
         _state.Settings = choice.Settings with { TrackedList = _state.Settings.TrackedList };
         Save();
         _watcher?.SettingsChanged();
@@ -342,8 +324,6 @@ sealed class TrayContext : ApplicationContext
         _tracked.Show();
     }
 
-    // A known emulator is named after itself, not after the game its window shows now; its games
-    // get records of their own.
     static string PickName(string windowTitle, string exePath)
     {
         if (EmulatorTitles.Detect(Path.GetFileName(exePath)) is { } kind) return EmulatorTitles.Name(kind);
@@ -409,7 +389,6 @@ sealed class TrayContext : ApplicationContext
     bool _shutDown;
     UpdateCheck? _updates;
 
-    // Exit, or Windows signing out or shutting down, which would kill the app with a game still running.
     void Shutdown()
     {
         if (_shutDown) return;
@@ -417,7 +396,6 @@ sealed class TrayContext : ApplicationContext
         Microsoft.Win32.SystemEvents.SessionEnding -= OnSessionEnding;
         try { _watcher.StopAll(); }
         catch (Exception ex) { Log.Write("errors", "stop sessions: " + ex); }
-        // Popups still on screen were never answered: they go to the missed queue.
         PromptPopup.CloseAll();
         _tray.Visible = false;
         _tray.Dispose();
@@ -429,7 +407,6 @@ sealed class TrayContext : ApplicationContext
         _updates?.Dispose();
         _journal.Dispose();
         _windows.Dispose();
-        // The last background write reaches the disk before the app ends.
         if (!_store.Flush()) Log.Write("errors", "state save still running at exit");
         ExitThread();
     }

@@ -10,7 +10,6 @@ sealed class PopupPrompter : IPrompter
     readonly Action<string, PlayedStatus?, bool?, bool?, bool?> _markAs;
     readonly Func<AppSettings> _settings;
 
-    // Popups on screen again from the Missed popups window, by their entry's id.
     readonly Dictionary<string, PromptPopup> _again = new();
 
     public PopupPrompter(Action<string, PromptAnswer, DateOnly> answer, Action<string, PlayedStatus?, bool?, bool?, bool?> markAs,
@@ -25,24 +24,18 @@ sealed class PopupPrompter : IPrompter
 
     public Func<bool>? Paused { get; set; }
 
-    // Takes a popup that went away unanswered (it timed out, a fullscreen game hid it, or the app
-    // closed it) into the missed queue.
     public Action<MissedPopup>? Missed { get; set; }
 
-    // Takes an entry out of the queue: its popup was shown again and the user answered or closed it.
     public Action<string>? Forget { get; set; }
 
-    // What a notice's first button does: the game's log window, or the folder of a file.
     public Action<string>? OpenLog { get; set; }
 
     public Action<string>? OpenFolder { get; set; }
 
     public Action<string>? OpenBackloggd { get; set; }
 
-    // An update notice's button installs the new version when set; it opens the release page otherwise.
     public Action<string>? InstallUpdate { get; set; }
 
-    // A Mark as choice the close popup was left with: the app saves it by itself.
     public Action<string, StatusPick>? KeepPick { get; set; }
 
     internal static StatusPick Pick(MarkAsSelection s) => new(s.Status, s.Playing, s.Backlog, s.Wishlist);
@@ -78,10 +71,8 @@ sealed class PopupPrompter : IPrompter
 
     public void Notify(string text) => Notify(text, MissedAction.None, null);
 
-    // A notice about a file, with Open folder before Close.
     public void NotifyFolder(string text, string file) => Notify(text, MissedAction.OpenFolder, file);
 
-    // The first sentence is the title and the rest the body, so a notice reads like the other popups.
     void Notify(string text, MissedAction action, string? path)
     {
         var (title, body) = SplitNotice(text);
@@ -95,8 +86,6 @@ sealed class PopupPrompter : IPrompter
         Show(new MissedPopup { Kind = MissedKind.Notice, Title = title, Body = body, Action = action, ActionPath = path }, again: false, answersUser: action == MissedAction.None);
     }
 
-    // Play time the journal run gave up on, with Open log before Close. The game's name stays in the
-    // title whatever it holds ("Dr. Mario"), so this one is not split at a sentence.
     public void NotifyJournalFailed(GameRecord g, string body) =>
         Show(new MissedPopup { GameId = g.Id, Kind = MissedKind.Notice, Title = JournalFailedTitle(g.DisplayName), Body = body, Action = MissedAction.OpenLog }, again: false);
 
@@ -130,8 +119,6 @@ sealed class PopupPrompter : IPrompter
         return i < 0 ? (t, "") : (t[..i], t[(i + 2)..].Trim());
     }
 
-    // Shows a missed popup again: the same text and buttons, with no countdown. Answering it works
-    // as the first time and takes it out of the queue. One popup per entry at a time.
     public void ShowAgain(MissedPopup missed)
     {
         if (ShownAgain(missed.Id)) return;
@@ -140,7 +127,6 @@ sealed class PopupPrompter : IPrompter
 
     internal bool ShownAgain(string id) => _again.TryGetValue(id, out var open) && !open.IsDisposed;
 
-    // Every popup is built from its description, the first time and when it is shown again.
     void Show(MissedPopup m, bool again, bool answersUser = false)
     {
         if (m.Kind == MissedKind.Notice && !again && !answersUser && Paused?.Invoke() == true)
@@ -160,7 +146,6 @@ sealed class PopupPrompter : IPrompter
             }
             : byUser =>
             {
-                // A popup whose Mark as choice was kept was acted on, so it isn't missed.
                 if (!byUser && !picked) Missed?.Invoke(m);
             };
         (string, Action?) Button(string label, PromptAnswer answer) => (label, () => Answer(id, answer, session));
@@ -169,8 +154,6 @@ sealed class PopupPrompter : IPrompter
         switch (m.Kind)
         {
             case MissedKind.Start:
-                // A popup that timed out behind a fullscreen game gives the question back (Unseen),
-                // so it is asked again when the game closes.
                 popup = new PromptPopup(m.Title, m.Body,
                     new[] { Button("Add as Playing", PromptAnswer.Yes), Button("Not now", PromptAnswer.NotNow), Button(PromptPopup.NeverLabel, PromptAnswer.Never) },
                     again ? null : TimeSpan.FromSeconds(settings.StartPopupSeconds), again ? null : Fullscreen.IsBusy,
@@ -247,17 +230,14 @@ sealed class PopupPrompter : IPrompter
 
     internal const string QueuedBody = "Added when you press Open log after the game closes.";
 
-    // A Mark as choice the app gave up on, with Open log (the box opens with that choice in it).
     public void NotifyStatusFailed(GameRecord g, StatusPick pick) =>
         Show(new MissedPopup { GameId = g.Id, Kind = MissedKind.Notice, Title = StatusPick.FailedTitle(g.DisplayName), Body = pick.FailedBody(), Action = MissedAction.OpenLog }, again: false);
 
-    // A choice that waited more than a day: not saved, since the log may have changed since.
     public void NotifyStatusExpired(GameRecord g, StatusPick pick) =>
         Show(new MissedPopup { GameId = g.Id, Kind = MissedKind.Notice, Title = StatusPick.ExpiredTitle(g.DisplayName), Body = StatusExpiredBody, Action = MissedAction.OpenLog }, again: false);
 
     internal const string StatusExpiredBody = "It waited more than a day, so your log may have changed. Open log to save it there.";
 
-    // A choice for a game with no Backloggd match yet: kept, and saved once the game is found.
     public void NotifyPickUnmatched(GameRecord g, StatusPick pick) =>
         Show(new MissedPopup { GameId = g.Id, Kind = MissedKind.Notice, Title = PickUnmatchedTitle(g.DisplayName), Body = PickUnmatchedBody(pick), Action = MissedAction.OpenLog }, again: false, answersUser: true);
 
