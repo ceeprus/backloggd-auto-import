@@ -15,6 +15,8 @@ sealed class LogWindowHost : ILogOpener, IDisposable
     public Coordinator? Coordinator { get; set; }
     public Action? GameChanged { get; set; }
 
+    public Action<GameRecord>? Silenced { get; set; }
+
     readonly Func<bool> _anyGameRunning;
     string? _openGameId;
     LogRequest? _openRequest;
@@ -130,7 +132,7 @@ sealed class LogWindowHost : ILogOpener, IDisposable
                 request,
                 game,
                 (slug, title) => { game.SetMatch(slug, title); _save(); GameChanged?.Invoke(); },
-                () => Coordinator?.Answer(game.Id, PromptAnswer.Never, DateOnly.FromDateTime(DateTime.Today)),
+                () => NotOnBackloggd(game),
                 (status, playing, found) =>
                 {
                     if (found) Coordinator?.Saved(game.Id, status, playing);
@@ -145,6 +147,12 @@ sealed class LogWindowHost : ILogOpener, IDisposable
         }
     }
 
+    void NotOnBackloggd(GameRecord game)
+    {
+        Coordinator?.Answer(game.Id, PromptAnswer.Never, DateOnly.FromDateTime(DateTime.Today));
+        Silenced?.Invoke(game);
+    }
+
     void OpenMatchWindow(string gameId)
     {
         if (!_state.Games.TryGetValue(gameId, out var game)) return;
@@ -156,7 +164,7 @@ sealed class LogWindowHost : ILogOpener, IDisposable
                 (slug, title) => { game.SetMatch(slug, title); _save(); GameChanged?.Invoke(); },
                 () =>
                 {
-                    Coordinator?.Answer(game.Id, PromptAnswer.Never, DateOnly.FromDateTime(DateTime.Today));
+                    NotOnBackloggd(game);
                     GameChanged?.Invoke();
                 },
                 (_, _, _) => { }),

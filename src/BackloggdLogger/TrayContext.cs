@@ -20,7 +20,7 @@ sealed class TrayContext : ApplicationContext
     ToolStripMenuItem? _pauseItem;
     ToolStripMenuItem? _startupItem;
 
-    public TrayContext()
+    public TrayContext(bool updated = false)
     {
         // No browser profile yet: the Backloggd window was never opened, so nobody signed in.
         var firstRun = !Directory.Exists(Paths.WebViewData);
@@ -39,6 +39,7 @@ sealed class TrayContext : ApplicationContext
         }, (id, status, playing, backlog, wishlist) => _coordinator!.MarkAs(id, status, playing, backlog, wishlist), () => _state.Settings)
         {
             Missed = m => _state.RecordMissed(m, DateTime.Now),
+            Paused = () => _state.PromptsPaused,
             Forget = id => _state.MissedPopups.Remove(id),
             OpenLog = OpenLogFor,
             OpenFolder = ShowInFolder,
@@ -46,11 +47,13 @@ sealed class TrayContext : ApplicationContext
             KeepPick = KeepPickFor,
             InstallUpdate = url => _ = InstallUpdateAsync(url),
         };
+        _state.MissedPopups.DropInstalledUpdate(UpdateCheck.Current);
         PromptPopup.ScreenName = () => _state.Settings.PopupScreen;
         _state.MissedPopups.Changed += MissedChanged;
         _windows = new LogWindowHost(_state, Save, () => _watcher?.AnyGameRunning ?? false);
         _coordinator = new Coordinator(_state, Save, _prompter, _windows, () => DateOnly.FromDateTime(DateTime.Today));
         _windows.Coordinator = _coordinator;
+        _windows.Silenced = g => Tell(SilencedTitle(g.DisplayName), SilencedBody);
         _windows.GameChanged = () =>
         {
             _tracked?.Refill();
@@ -77,11 +80,13 @@ sealed class TrayContext : ApplicationContext
         };
         _coordinator.JournalDue += _ => _journal.Kick();
         _tray = new NotifyIcon { Icon = AppAssets.TrayIcon, Text = TrayText(), Visible = true, ContextMenuStrip = BuildMenu() };
+        _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowTrayMenu(); };
 
         if (_store.RecoveredFromCorrupt && _store.BackupPath is { } backup)
             _prompter.NotifyFolder(CorruptNotice(backup), backup);
         if (_store.LoadFailed)
             _prompter.NotifyFolder(LoadFailedNotice, Paths.State);
+        if (updated) Tell(UpdatedText, "", 5);
         _watcher.RecoverLeftover();
         _watcher.Start();
         _updates = new UpdateCheck(_state, () => !_state.Settings.CheckForUpdates || _watcher.AnyGameRunning || _state.PromptsPaused,_prompter.NotifyUpdate, Save);
@@ -139,16 +144,41 @@ sealed class TrayContext : ApplicationContext
         _missed.Show();
     }
 
+    void Tell(string title, string body, int seconds = 10) =>
+        new PromptPopup(title, body, new (string, Action?)[] { ("Close", null) }, TimeSpan.FromSeconds(seconds), corner: _state.Settings.PopupCorner, notice: true).Show();
+
+    internal static string SilencedTitle(string game) => $"Won't ask about {game} again";
+
+    internal const string SilencedBody = "Reset status in Tracked games turns it back on.";
+
+    internal static string UpdatedText => $"Updated to {UpdateCheck.Current.ToString(3)}";
+
     // Open folder shows where the file is, so the notices name only the file and stay short.
     internal static string CorruptNotice(string backup) =>
-        $"Settings file was unreadable. Started fresh. The old file is kept as {Path.GetFileName(backup)}.";
+        $"Couldn't read your games and settings. The app started with an empty list. The old file is kept as {Path.GetFileName(backup)}.";
 
-    internal const string LoadFailedNotice = "Couldn't read your settings file. Changes this session go to state.recovered.json.";
+    internal const string LoadFailedNotice = "Couldn't read your games and settings. Restart the app to try again. Changes made until then won't be kept.";
 
     internal static string StartupFailedNotice(bool turningOn) =>
         $"Couldn't turn {(turningOn ? "on" : "off")} Start with Windows. Windows blocked the change. Try again later.";
 
+    // NotifyIcon's own way of opening its menu brings the app to front first, so the menu closes when
+    // the user clicks elsewhere; it is not public, so it is called by name, with a plain Show as the fallback.
+    static readonly System.Reflection.MethodInfo? ShowContextMenu =
+        typeof(NotifyIcon).GetMethod("ShowContextMenu", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+
+    void ShowTrayMenu()
+    {
+        try
+        {
+            if (ShowContextMenu is { } show) show.Invoke(_tray, null);
+            else _tray.ContextMenuStrip?.Show(Cursor.Position);
+        }
+        catch (Exception ex) { Log.Write("errors", "tray menu: " + ex.Message); }
+    }
+
     bool _installing;
+    int _downloaded;
 
     // Downloads, swaps and restarts. A running game would lose its session to the restart, so it waits for none.
     async Task InstallUpdateAsync(string url)
@@ -156,17 +186,25 @@ sealed class TrayContext : ApplicationContext
         if (_installing) return;
         if (_watcher.AnyGameRunning)
         {
-            _prompter.Notify(UpdateWaitsText);
+            WaitForGame();
             return;
         }
         _installing = true;
+        _downloaded = 0;
+        _tray.Text = TrayText();
+        Tell(DownloadingText(url), "");
         try
         {
-            await SelfUpdate.DownloadAsync();
+            await SelfUpdate.DownloadAsync(new Progress<int>(percent =>
+            {
+                if (!_installing || _shutDown) return;
+                _downloaded = percent;
+                _tray.Text = TrayText();
+            }));
             if (_watcher.AnyGameRunning)
             {
                 SelfUpdate.Discard();
-                _prompter.Notify(UpdateWaitsText);
+                WaitForGame();
                 return;
             }
             SelfUpdate.Swap();
@@ -178,13 +216,36 @@ sealed class TrayContext : ApplicationContext
             Log.Write("update", "install failed: " + ex.Message);
             SelfUpdate.Discard();
             SettingsForm.OpenUrl(Releases.SafeUrl(url));
+            _prompter.Notify(UpdateFailedTitle, UpdateFailedBody);
         }
-        finally { _installing = false; }
+        finally
+        {
+            _installing = false;
+            if (!_shutDown) _tray.Text = TrayText();
+        }
     }
 
-    internal const string UpdateWaitsText = "Close the game first. Updating restarts the app, which would end the game's session.";
+    void WaitForGame()
+    {
+        Tell(UpdateWaitsTitle, UpdateWaitsBody);
+        if (_updates is { } u) _ = u.OfferAfterGameAsync(() => _watcher.AnyGameRunning);
+    }
 
-    static void ShowInFolder(string file)
+    internal static string DownloadingText(string url)
+    {
+        var tag = url.TrimEnd('/').Split('/')[^1].TrimStart('v', 'V');
+        return Version.TryParse(tag, out _) ? $"Downloading Backloggd Logger {tag}..." : "Downloading Backloggd Logger...";
+    }
+
+    internal const string UpdateFailedTitle = "Couldn't install the update";
+
+    internal const string UpdateFailedBody = "Download BackloggdLogger.exe from the page that opened in your browser.";
+
+    internal const string UpdateWaitsTitle = "Close the game first";
+
+    internal const string UpdateWaitsBody = "Updating restarts the app and would end the game's session. The update is offered again when the game closes.";
+
+    internal static void ShowInFolder(string file)
     {
         try
         {
@@ -228,12 +289,13 @@ sealed class TrayContext : ApplicationContext
         return true;
     }
 
-    string TrayText() => Format.TrayText(_state.PromptsPaused, _state.MissedPopups.Count);
+    string TrayText() => _installing ? (_downloaded > 0 ? $"Backloggd Logger (updating, {_downloaded}%)" : "Backloggd Logger (updating)") : Format.TrayText(_state.PromptsPaused, _state.MissedPopups.Count);
 
     void OpenSettings()
     {
         if (Raise(_settings)) return;
-        _settings = new SettingsForm(_state.Settings, _state.PromptsPaused, StartupEntry.IsEnabled, ApplySettings, _updates is { } u ? u.CheckNowAsync : null);
+        _settings = new SettingsForm(_state.Settings, _state.PromptsPaused, StartupEntry.IsEnabled, ApplySettings, _updates is { } u ? u.CheckNowAsync : null,
+            () => { if (_updates?.FoundUrl is { } url) _ = InstallUpdateAsync(url); });
         _settings.FormClosed += (_, _) => _settings = null;
         _settings.Show();
     }
@@ -267,7 +329,17 @@ sealed class TrayContext : ApplicationContext
         if (!_state.Games.ContainsKey(id))
             _state.Games[id] = new GameRecord { Id = id, DisplayName = PickName(p.Title, p.ExePath), ExePath = p.ExePath.ToLowerInvariant(), AddedAt = DateTime.Now };
         Save();
-        _tracked?.Refill();
+        OpenTracked();
+        _tracked?.Reveal(id);
+    }
+
+    void OpenTracked()
+    {
+        if (Raise(_tracked)) return;
+        _tracked = new TrackedGamesForm(_state, Save, OpenPicker, g => _windows.OpenMatch(g.Id),
+            g => _windows.Open(Actions.PendingRequest(g) ?? LogRequest.OpenOnly(g.Id)), _watcher.Forget);
+        _tracked.FormClosed += (_, _) => _tracked = null;
+        _tracked.Show();
     }
 
     // A known emulator is named after itself, not after the game its window shows now; its games
@@ -292,14 +364,7 @@ sealed class TrayContext : ApplicationContext
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Track a running game...", null, (_, _) => OpenPicker());
 
-        menu.Items.Add("Tracked games...", null, (_, _) =>
-        {
-            if (Raise(_tracked)) return;
-            _tracked = new TrackedGamesForm(_state, Save, OpenPicker, g => _windows.OpenMatch(g.Id),
-                g => _windows.Open(Actions.PendingRequest(g) ?? LogRequest.OpenOnly(g.Id)), _watcher.Forget);
-            _tracked.FormClosed += (_, _) => _tracked = null;
-            _tracked.Show();
-        });
+        menu.Items.Add("Tracked games...", null, (_, _) => OpenTracked());
         _missedItem = new ToolStripMenuItem(Format.MissedMenu(_state.MissedPopups.Count));
         _missedItem.Click += (_, _) => OpenMissed();
         menu.Items.Add(_missedItem);

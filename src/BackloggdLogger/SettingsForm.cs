@@ -8,10 +8,8 @@ sealed class SettingsForm : ThemedWindow
 {
     // The unit after the input ("seconds") is where an invalid value's fix is written, so the
     // window keeps one height.
-    sealed class NumberRow(string name, SettingRange range, ThemedInput input, Label unit, string unitText)
+    sealed class NumberRow(SettingRange range, ThemedInput input, Label unit)
     {
-        public string Name { get; } = name;
-        public string UnitText { get; } = unitText;
         public SettingRange Range { get; } = range;
         public ThemedInput Input { get; } = input;
         public Label Unit { get; } = unit;
@@ -23,24 +21,28 @@ sealed class SettingsForm : ThemedWindow
     readonly AppSettings _initial;
     readonly Action<SettingsChoice> _save;
     readonly TableLayoutPanel _root = Stack();
+    readonly Panel _scroll = new() { Dock = DockStyle.Fill, BackColor = Theme.Surface, Margin = new Padding(0) };
+    readonly ActionBar _actions;
+    readonly Hairline _scrollEnd = new() { Dock = DockStyle.Fill, Margin = new Padding(Theme.FocusPad, 0, Theme.FocusPad, 0), Visible = false };
     readonly TableLayoutPanel _grid = new()
     {
         ColumnCount = 3,
         AutoSize = true,
         AutoSizeMode = AutoSizeMode.GrowAndShrink,
-        Dock = DockStyle.Fill,
+        Dock = DockStyle.Top,
         BackColor = Theme.Surface,
         Margin = new Padding(0),
         Padding = new Padding(0),
     };
-    readonly ThemedCheck _askStart = new("Ask when a game starts") { AlwaysShowFocusWhenFocused = true };
-    readonly ThemedCheck _askClose = new("Ask when a game closes");
+    readonly ThemedCheck _askStart = new("Ask when a game starts, for") { AccessibleName = "Ask when a game starts", AlwaysShowFocusWhenFocused = true };
+    readonly ThemedCheck _askClose = new("Ask when a game closes, for") { AccessibleName = "Ask when a game closes" };
     readonly ThemedRadio _bottomRight = new("Bottom right");
     readonly ThemedRadio _topRight = new("Top right");
-    readonly NumberRow? _screen;
+    internal static Func<Screen[]>? ScreensOverride;
 
-    // Screens numbered the way Windows names them (DISPLAY1, DISPLAY2, ...).
-    static readonly Screen[] Screens = Screen.AllScreens.OrderBy(s => DisplayNumber(s.DeviceName)).ThenBy(s => s.Bounds.X).ToArray();
+    readonly Screen[] _plugged = (ScreensOverride?.Invoke() ?? Screen.AllScreens).OrderBy(s => DisplayNumber(s.DeviceName)).ThenBy(s => s.Bounds.X).ToArray();
+    readonly ThemedRadio[] _screens;
+    string? _screenUnlessMain;
 
     static int DisplayNumber(string device) =>
         int.TryParse(new string(device.Reverse().TakeWhile(char.IsAsciiDigit).Reverse().ToArray()), out var n) ? n : int.MaxValue;
@@ -59,7 +61,7 @@ sealed class SettingsForm : ThemedWindow
     readonly ThemedButton _saveButton = new("Save", ButtonKind.Primary);
 
     public SettingsForm(AppSettings current, bool promptsPaused, bool startWithWindows, Action<SettingsChoice> save,
-        Func<Task<Version?>>? checkNow = null)
+        Func<Task<Version?>>? checkNow = null, Action? update = null)
     {
         _initial = current;
         _save = save;
@@ -76,41 +78,61 @@ sealed class SettingsForm : ThemedWindow
         _grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
         Group("Popups", first: true);
-        Wide(_askStart);
-        Wide(_askClose);
-        _startSeconds = Number("Start popup stays for", SettingRanges.StartPopup);
-        _closeSeconds = Number("Close popup stays for", SettingRanges.ClosePopup);
+        _startSeconds = Number(_askStart, "Start question stays for", SettingRanges.StartPopup);
+        _closeSeconds = Number(_askClose, "Close question stays for", SettingRanges.ClosePopup);
+        _askStart.CheckedChanged += (_, _) => SyncAsk();
+        _askClose.CheckedChanged += (_, _) => SyncAsk();
         var corner = Flow(_bottomRight, _topRight);
         corner.AccessibleName = "Corner";
-        Labeled("Corner", corner);
-        if (Screens.Length > 1) _screen = Number("Screen", new SettingRange(1, Screens.Length), $"of {Screens.Length}");
+        Labeled(RowLabel("Corner"), corner);
+        _screens = _plugged.Length > 1 ? _plugged.Select((s, i) => new ThemedRadio(ScreenText(i, s.Primary))).ToArray() : Array.Empty<ThemedRadio>();
+        if (_screens.Length > 0)
+        {
+            var screens = Flow(_screens);
+            screens.AccessibleName = "Screen";
+            screens.WrapContents = true;
+            var label = RowLabel("Screen");
+            Labeled(label, screens);
+            screens.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            label.Anchor = AnchorStyles.Left | AnchorStyles.Top;
+            label.Margin = label.Margin with { Top = (Theme.RowHeight - Theme.Body.Height * 96 / DeviceDpi) / 2 };
+        }
+        for (var i = 0; i < _screens.Length; i++)
+        {
+            var s = _plugged[i];
+            _screens[i].CheckedChanged += (sender, _) => { if (((ThemedRadio)sender!).Checked) _screenUnlessMain = s.Primary ? null : s.DeviceName; };
+        }
 
         Group("Detection");
-        _minSession = Number("Count a session after", SettingRanges.MinSession);
+        _minSession = Number("Ignore sessions under", SettingRanges.MinSession);
         _poll = Number("Check for games every", SettingRanges.Poll);
-        _delay = Number("Wait before opening Backloggd", SettingRanges.WindowDelay);
+        _delay = Number("Wait before saving to Backloggd", SettingRanges.WindowDelay);
         Wide(_detectEmulators);
         Wide(_detectLaunchers);
 
         Group("Backloggd");
         Wide(_journal);
-        Wide(Caption(JournalCaption, Theme.TextSubtle, CheckIndent + Theme.FocusPad + ChoicePaint.Box + ChoicePaint.TextGap - LabelInset));
+        Wide(Caption(JournalCaption, Theme.FocusPad + ChoicePaint.Box + ChoicePaint.TextGap, Theme.S2));
         Wide(_blockAds);
 
         Group("App");
         Wide(_startup);
         Wide(_paused);
-        Wide(_updates);
-        if (checkNow is not null) Wide(CheckNow(checkNow));
+        Wide(checkNow is null ? _updates : Updates(checkNow, update));
 
         Group("About");
         Wide(About());
 
-        AddRow(_root, _grid);
+        _scroll.Controls.Add(_grid);
+        AddRow(_root, _scroll, fill: true);
+        AddRow(_root, _scrollEnd);
 
-        // Its text lines up with the labels above it (the hover fill hugs the text).
-        var reset = new ThemedButton("Reset to defaults", ButtonKind.Ghost) { SidePadding = LabelInset };
-        reset.Click += (_, _) => Fill(new AppSettings());
+        var reset = new ThemedButton("Reset to defaults", ButtonKind.Secondary);
+        reset.Click += (_, _) =>
+        {
+            Fill(new AppSettings());
+            _paused.Checked = false;
+        };
         var cancel = new ThemedButton("Cancel", ButtonKind.Secondary);
         cancel.Click += (_, _) => Close();
         _saveButton.Click += (_, _) => TrySave();
@@ -119,7 +141,8 @@ sealed class SettingsForm : ThemedWindow
         var right = Footer(_saveButton, cancel);
         right.Margin = new Padding(0);
         right.Dock = DockStyle.None;
-        AddRow(_root, new ActionBar(left, right) { Dock = DockStyle.Fill, Margin = new Padding(0, Theme.S5 - Theme.FocusPad, 0, 0) });
+        _actions = new ActionBar(left, right) { Dock = DockStyle.Fill, Margin = new Padding(0, Theme.S5 - Theme.FocusPad, 0, 0) };
+        AddRow(_root, _actions);
 
         Controls.Add(_root);
         AcceptButton = _saveButton;
@@ -132,45 +155,62 @@ sealed class SettingsForm : ThemedWindow
         EndBuild();
     }
 
-    public const string CheckingText = "Checking…";
-    public const string CheckFailedText = "Couldn't reach GitHub. Try again later.";
+    public const string CheckingText = "Checking...";
+
+    public static string ScreenText(int index, bool primary) => $"Screen {index + 1}{(primary ? " (main)" : "")}";
+    public const string CheckFailedText = "Couldn't check for updates.\nTry again later.";
 
     public static string CheckedText(Version? latest) =>
         latest is null ? "You have the latest version." : $"Version {latest.ToString(3)} is available.";
 
-    // A check the user asks for, answered beside the button. A newer version also gets the usual
-    // popup with its Download button.
-    FlowLayoutPanel CheckNow(Func<Task<Version?>> check)
+    FlowLayoutPanel Updates(Func<Task<Version?>> check, Action? update)
     {
-        var button = new ThemedButton("Check now", ButtonKind.Secondary);
-        var status = new Label { ForeColor = Theme.TextMuted, AutoSize = true, Anchor = AnchorStyles.Left };
+        var button = new ThemedButton(CheckNowText, ButtonKind.Secondary) { SizeTexts = new[] { CheckNowText, UpdateText } };
+        var status = new ThemedLabel("", Theme.Body, Theme.TextMuted, StatusWidth) { Live = true };
+        var checking = false;
         button.Click += async (_, _) =>
         {
-            button.Enabled = false;
+            if (checking) return;
+            if (button.Text == UpdateText)
+            {
+                update?.Invoke();
+                return;
+            }
+            checking = true;
             status.ForeColor = Theme.TextMuted;
             status.Text = CheckingText;
             string text;
             var failed = false;
-            try { text = CheckedText(await check()); }
+            var newer = false;
+            try
+            {
+                var latest = await check();
+                newer = latest is not null;
+                text = CheckedText(latest);
+            }
             catch (Exception ex)
             {
                 Log.Write("update", "check failed: " + ex.Message);
                 text = CheckFailedText;
                 failed = true;
             }
+            checking = false;
             if (IsDisposed) return;
-            status.Text = text;
             status.ForeColor = failed ? Theme.Danger : Theme.TextMuted;
+            status.Text = text;
             button.AccessibleDescription = text;
-            button.Enabled = true;
+            if (newer && update is not null) button.Text = button.AccessibleName = UpdateText;
         };
-        var row = Flow(button, status);
-        // The button's edge lines up with the checkbox boxes above it.
-        row.Margin = new Padding(CheckIndent, Theme.S1, 0, 0);
+        var row = Flow(_updates, button, status);
+        foreach (Control c in row.Controls) c.Anchor = AnchorStyles.None;
         return row;
     }
 
-    public const string RepoUrl ="https://github.com/ceeprus/backloggd-auto-import";
+    const string CheckNowText = "Check now";
+    const string UpdateText = "Update";
+    const int StatusWidth = 200;
+
+    public const string RepoUrl = "https://github.com/ceeprus/backloggd-auto-import";
     public const string XUrl = "https://x.com/Ceeprus";
 
     // Name and version with the links on the left, the app's picture on the right.
@@ -189,60 +229,41 @@ sealed class SettingsForm : ThemedWindow
         };
         about.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         about.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        var text = new FlowLayoutPanel
-        {
-            FlowDirection = FlowDirection.TopDown,
-            WrapContents = false,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = Theme.Surface,
-            Margin = new Padding(0),
-            Padding = new Padding(0),
-        };
-        text.Controls.Add(new Label
-        {
-            Text = "Backloggd Logger",
-            ForeColor = Theme.Text,
-            AutoSize = true,
-            Margin = new Padding(Theme.FocusPad, 0, Theme.FocusPad, 0),
-        });
-        text.Controls.Add(Caption(VersionText, Theme.TextSubtle, Theme.FocusPad, Theme.S2));
-        text.Controls.Add(Link("GitHub", RepoUrl));
-        text.Controls.Add(Link("X (@Ceeprus)", XUrl));
+        var name = Flow(new ThemedLabel("Backloggd Logger", Theme.Body, Theme.Text), new ThemedLabel(VersionText, Theme.Caption, Theme.TextSubtle));
+        foreach (Control c in name.Controls) c.Anchor = AnchorStyles.Bottom;
+        var text = Flow(name, Flow(Link("GitHub", RepoUrl), Link("X (@Ceeprus)", XUrl)));
+        text.FlowDirection = FlowDirection.TopDown;
+        name.Margin = Inset(Theme.S1);
         about.Controls.Add(text, 0, 0);
-        about.Controls.Add(new PictureBox
+        about.Controls.Add(new SmoothPicture
         {
             Image = AppAssets.Avatar,
             SizeMode = PictureBoxSizeMode.Zoom,
-            Size = new Size(72, 72),
+            Size = new Size(48, 48),
             BackColor = Theme.Surface,
-            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            Anchor = AnchorStyles.Right,
             Margin = new Padding(Theme.S3, 0, Theme.FocusPad, 0),
             AccessibleName = "Backloggd Logger icon",
         }, 1, 0);
         return about;
     }
 
+    sealed class SmoothPicture : PictureBox
+    {
+        protected override void OnPaint(PaintEventArgs pe)
+        {
+            pe.Graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            pe.Graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+            base.OnPaint(pe);
+        }
+    }
+
     internal static Action<string>? OpenUrlOverride;
 
-    static LinkLabel Link(string text, string url)
+    static ThemedLink Link(string text, string url)
     {
-        var link = new LinkLabel
-        {
-            Text = text,
-            AutoSize = true,
-            BackColor = Theme.Surface,
-            LinkColor = Theme.Link,
-            ActiveLinkColor = Theme.Link,
-            VisitedLinkColor = Theme.Link,
-            LinkBehavior = LinkBehavior.HoverUnderline,
-            Margin = new Padding(Theme.FocusPad, 0, Theme.FocusPad, Theme.S1),
-            AccessibleDescription = url,
-        };
-        link.LinkClicked += (_, _) =>
-        {
-            OpenUrl(url);
-        };
+        var link = new ThemedLink(text, url) { BackColor = Theme.Surface };
+        link.LinkActivated += (_, _) => OpenUrl(url);
         return link;
     }
 
@@ -258,28 +279,21 @@ sealed class SettingsForm : ThemedWindow
 
     public const string BlockAdsText = "Block ads in the Backloggd window";
 
-    public const string JournalCaption = "Adds each day's play time to the Backloggd journal after the game closes.";
-
-    // Lines the box of a full-width checkbox up with the first glyph of the labels above it, which
-    // the label control draws a few pixels in from its edge. In 96 DPI units: the window scales it.
-    const int LabelInset = 3;
-    const int CheckIndent = LabelInset;
+    public const string JournalCaption = "Sent after you close the game. Turns on Sync sessions for that log.";
 
     void Group(string title, bool first = false)
     {
         if (!first)
-            Wide(new Hairline { Dock = DockStyle.Fill, Margin = new Padding(Theme.FocusPad, Theme.S3, Theme.FocusPad, Theme.S3) });
-        Wide(Caption(title, Theme.TextSubtle, Theme.FocusPad, Theme.S1));
+            Wide(new Hairline { Dock = DockStyle.Fill, Margin = new Padding(Theme.FocusPad, Theme.S2, Theme.FocusPad, Theme.S2) });
+        Wide(new ThemedLabel(title, Theme.BodyStrong, Theme.Text) { Margin = Inset(Theme.S1) });
     }
 
-    static Label Caption(string text, Color color, int left, int bottom = 0) => new()
+    static ThemedLabel Caption(string text, int left, int bottom) => new(text, Theme.Caption, Theme.TextSubtle)
     {
-        Text = text,
-        Font = Theme.Caption,
-        ForeColor = color,
-        AutoSize = true,
         Margin = new Padding(left, 0, Theme.FocusPad, bottom),
     };
+
+    static ThemedLabel RowLabel(string text) => new(text, Theme.Body, Theme.Text) { Margin = Inset() };
 
     static FlowLayoutPanel Flow(params Control[] items)
     {
@@ -302,27 +316,20 @@ sealed class SettingsForm : ThemedWindow
 
     void Wide(Control c)
     {
-        if (c is ThemedCheck) c.Margin = new Padding(CheckIndent, 0, 0, 0);
         var row = _grid.RowCount++;
         _grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         _grid.Controls.Add(c, 0, row);
         _grid.SetColumnSpan(c, 3);
     }
 
-    Label Labeled(string label, Control control, Control? after = null)
+    void Labeled(Control label, Control control, Control? after = null)
     {
         var row = _grid.RowCount++;
         _grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        var l = new Label
-        {
-            Text = label,
-            ForeColor = Theme.Text,
-            AutoSize = true,
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(Theme.FocusPad, 0, Theme.S4, 0),
-        };
+        label.Margin = new Padding(label.Margin.Left, 0, Theme.S3, 0);
+        label.Anchor = AnchorStyles.Left;
         control.Anchor = AnchorStyles.Left;
-        _grid.Controls.Add(l, 0, row);
+        _grid.Controls.Add(label, 0, row);
         _grid.Controls.Add(control, 1, row);
         if (after is null) _grid.SetColumnSpan(control, 2);
         else
@@ -330,23 +337,25 @@ sealed class SettingsForm : ThemedWindow
             after.Anchor = AnchorStyles.Left;
             _grid.Controls.Add(after, 2, row);
         }
-        return l;
     }
 
-    NumberRow Number(string label, SettingRange range, string unitText = Unit)
+    NumberRow Number(string label, SettingRange range) => Number(RowLabel(label), label, range);
+
+    NumberRow Number(Control label, string name, SettingRange range)
     {
-        var input = new ThemedInput(label) { FixedWidth = 64 };
+        var input = new ThemedInput($"{name}, {Unit}") { FixedWidth = Theme.NumberInputWidth };
         input.Box.MaxLength = 4;
         input.Box.KeyPress += (_, e) => { if (!char.IsControl(e.KeyChar) && !char.IsAsciiDigit(e.KeyChar)) e.Handled = true; };
-        input.Margin = new Padding(Theme.FocusPad, Theme.S1, Theme.S2, Theme.S1);
-        var unit = new Label { Text = unitText, ForeColor = Theme.TextMuted, AutoSize = true, Margin = new Padding(0) };
+        input.Margin = new Padding(Theme.FocusPad, Theme.S1 / 2, Theme.S2, Theme.S1 / 2);
+        var unit = new ThemedLabel(Unit, Theme.Body, Theme.TextMuted) { Live = true };
         Labeled(label, input, unit);
 
-        var n = new NumberRow(label, range, input, unit, unitText);
-        input.Box.TextChanged += (_, _) => ShowError(n);
+        var n = new NumberRow(range, input, unit);
+        input.Box.TextChanged += (_, _) => ShowError(n, null);
+        input.Box.Leave += (_, _) => ShowError(n, range.Check(input.Box.Text));
         input.Step = d =>
         {
-            n.Set(range.Clamp((n.Value ?? range.Clamp(0)) + d));
+            n.Set(int.TryParse(input.Box.Text, out var v) ? range.Clamp(range.Contains(v) ? v + d : v) : range.Min);
             input.Box.SelectionStart = input.Box.TextLength;
         };
         return n;
@@ -354,16 +363,23 @@ sealed class SettingsForm : ThemedWindow
 
     const string Unit = "seconds";
 
-    IEnumerable<NumberRow> Numbers => new[] { _startSeconds, _closeSeconds, _screen, _minSession, _poll, _delay }.OfType<NumberRow>();
+    IEnumerable<NumberRow> Numbers => new[] { _startSeconds, _closeSeconds, _minSession, _poll, _delay };
 
-    void ShowError(NumberRow n)
+    static void ShowError(NumberRow n, string? message)
     {
-        var message = n.Range.Check(n.Input.Box.Text);
-        n.Unit.Text = message ?? n.UnitText;
         n.Unit.ForeColor = message is null ? Theme.TextMuted : Theme.Danger;
+        n.Unit.Text = message ?? Unit;
         n.Input.Box.AccessibleDescription = message;
         n.Input.Invalid = message is not null;
-        _saveButton.Enabled = Numbers.All(r => r is null || r.Value is not null);
+    }
+
+    void SyncAsk()
+    {
+        foreach (var (n, on, saved) in new[] { (_startSeconds, _askStart.Checked, _initial.StartPopupSeconds), (_closeSeconds, _askClose.Checked, _initial.ClosePopupSeconds) })
+        {
+            if (!on && n.Value is null) n.Set(saved);
+            n.Input.Enabled = n.Unit.Enabled = on;
+        }
     }
 
     void Fill(AppSettings s)
@@ -374,7 +390,10 @@ sealed class SettingsForm : ThemedWindow
         _closeSeconds.Set(s.ClosePopupSeconds);
         _bottomRight.Checked = s.PopupCorner == PopupCorner.BottomRight;
         _topRight.Checked = s.PopupCorner == PopupCorner.TopRight;
-        _screen?.Set(Array.IndexOf(Screens, PromptPopup.PickedScreen(s.PopupScreen)) + 1);
+        var picked = Array.FindIndex(_plugged, x => x.DeviceName == s.PopupScreen);
+        if (picked < 0) picked = Array.FindIndex(_plugged, x => x.Primary);
+        for (var i = 0; i < _screens.Length; i++) _screens[i].Checked = i == picked;
+        _screenUnlessMain = s.PopupScreen;
         _minSession.Set(s.MinSessionSeconds);
         _poll.Set(s.PollSeconds);
         _delay.Set(s.WindowDelayAfterGameSeconds);
@@ -383,6 +402,7 @@ sealed class SettingsForm : ThemedWindow
         _journal.Checked = s.AutoAddJournalTime;
         _blockAds.Checked = s.BlockAds;
         _updates.Checked = s.CheckForUpdates;
+        SyncAsk();
     }
 
     public void SyncApp(bool? promptsPaused = null, bool? startWithWindows = null)
@@ -393,7 +413,7 @@ sealed class SettingsForm : ThemedWindow
 
     void TrySave()
     {
-        foreach (var n in Numbers) ShowError(n);
+        foreach (var n in Numbers) ShowError(n, n.Range.Check(n.Input.Box.Text));
         if (Numbers.FirstOrDefault(n => n.Value is null) is { } bad)
         {
             bad.Input.Box.Focus();
@@ -407,8 +427,7 @@ sealed class SettingsForm : ThemedWindow
             StartPopupSeconds = _startSeconds.Value!.Value,
             ClosePopupSeconds = _closeSeconds.Value!.Value,
             PopupCorner = _topRight.Checked ? PopupCorner.TopRight : PopupCorner.BottomRight,
-            // The main screen is stored as no pick, so popups follow it if Windows makes another screen main.
-            PopupScreen = _screen?.Value is { } screen ? (Screens[screen - 1].Primary ? null : Screens[screen - 1].DeviceName) : _initial.PopupScreen,
+            PopupScreen = _screenUnlessMain,
             MinSessionSeconds = _minSession.Value!.Value,
             PollSeconds = _poll.Value!.Value,
             WindowDelayAfterGameSeconds = _delay.Value!.Value,
@@ -422,26 +441,30 @@ sealed class SettingsForm : ThemedWindow
         Close();
     }
 
-    // As tall as the content, but never taller than the working area; on a screen too short for it
-    // the content scrolls.
-    void FitHeight()
+    void FitHeight(Rectangle area)
     {
-        var h = _root.GetPreferredSize(new Size(ClientSize.Width, 0)).Height;
-        var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+        var fixedPart = ClientSize.Height - _scroll.Height;
+        var h = fixedPart + _grid.GetPreferredSize(new Size(_scroll.Width, 0)).Height;
         var max = area.Height - (Height - ClientSize.Height);
+        var w = ClientSize.Width;
         if (h > max)
         {
-            _root.Dock = DockStyle.Top;
-            _root.Height = h;
-            AutoScroll = true;
+            var bar = SystemInformation.VerticalScrollBarWidth;
+            _scroll.AutoScroll = true;
+            Theme.DarkControl(_scroll.Handle);
+            w += bar - _root.Padding.Right;
+            _root.Padding = _root.Padding with { Right = 0 };
+            _actions.Margin = _actions.Margin with { Right = bar };
+            _scrollEnd.Margin = _scrollEnd.Margin with { Right = _scrollEnd.Margin.Right + bar };
+            _scrollEnd.Visible = true;
             h = max;
         }
-        if (h != ClientSize.Height) ClientSize = new Size(ClientSize.Width, h);
+        if (h != ClientSize.Height || w != ClientSize.Width) ClientSize = new Size(w, h);
     }
 
     protected override void OnLoad(EventArgs e)
     {
-        FitHeight();
+        FitHeight(Screen.FromHandle(Handle).WorkingArea);
         base.OnLoad(e);
     }
 }

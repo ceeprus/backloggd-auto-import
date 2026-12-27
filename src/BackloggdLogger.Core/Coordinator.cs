@@ -6,6 +6,7 @@ public interface IPrompter
     void AskAfterClose(GameRecord g, TimeSpan played, DateTime startedAt);
     void AskStatus(GameRecord g, TimeSpan played);
     void Notify(string text);
+    void NotifyQueued(GameRecord g);
 }
 
 // Every request comes from a popup button the user clicked, so the window opens now, even while
@@ -97,6 +98,12 @@ public sealed class Coordinator(AppState state, Action save, IPrompter prompter,
             switch (e)
             {
                 case GameStarted s:
+                    if (g.AskAgain)
+                    {
+                        g.AskAgain = g.Asked = false;
+                        save();
+                        changed = true;
+                    }
                     // Always ask at start: a loading game often reports a busy screen. A popup that times out unseen
                     // gives the question back (PromptAnswer.Unseen), so it is asked again when the game closes.
                     if (PromptPolicy.OnStart(g, state.PromptsPaused, state.Settings.AskOnStart) == StartPrompt.AskAdd)
@@ -148,6 +155,7 @@ public sealed class Coordinator(AppState state, Action save, IPrompter prompter,
         try
         {
             if (request is not null) opener.Open(request);
+            if (answer == PromptAnswer.Yes) prompter.NotifyQueued(g);
         }
         finally { Raise(g.Id); }
     }

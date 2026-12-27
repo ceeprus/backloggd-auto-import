@@ -11,18 +11,19 @@ sealed record MarkAsSelection(PlayedStatus? Status, bool? Playing, bool? Backlog
 // Every metric below is at 96 DPI and scaled by the popup's DeviceDpi (the popup has no AutoScale).
 sealed class PromptPopup : Form
 {
-    public const int PopupWidth = 420;
+    public const int PopupWidth = 440;
     const int Gap = 12;
-    const int Pad = 14;
-    const int AvatarSize = 44;
-    const int AvatarGap = 12;
+    const int Pad = Theme.S4;
+    const int AvatarSize = 48;
+    const int AvatarGap = Theme.S3;
     const int BarHeight = 2;
     const int PadLeft = Pad + AvatarSize + AvatarGap;
-    const int ChipGap = 8;
-    const int CloseSize = 24;
-    const int CloseInset = 8;
-    const int ChevronWidth = 8;
-    const int ChevronGap = 6;
+    const int ChipGap = Theme.S2;
+    const int CloseSize = 28;
+    const int CloseCentre = 20;
+    const int CloseGlyph = 10;
+    const int ChevronSize = 12;
+    const int ChevronGap = Theme.S2;
     const int WS_EX_TOPMOST = 0x00000008;
     const int WS_EX_TRANSPARENT = 0x00000020;
     const int WS_EX_TOOLWINDOW = 0x00000080;
@@ -36,17 +37,35 @@ sealed class PromptPopup : Form
     const uint SWP_NOACTIVATE = 0x0010;
     const int CS_DROPSHADOW = 0x00020000;
     const double MaxOpacity = 0.99;
-    const int EnterMs = 180;
+    const int TitleLines = 3;
+    internal const string NeverLabel = "Never ask again";
+    const int EnterMs = 250;
+    const int EnterFadeMs = 167;
     const int EnterOffset = 16;
-    const int ExitMs = 145;
-    const int ResizeMs = 140;
-    public const int FrameMs = 15;
+    const int ExitMs = 150;
+    const int ExitOffset = 8;
+    const int SlideMs = 250;
+    const int ResizeMinMs = 167;
+    const int ResizeMaxMs = 250;
     const int BusyProbeMs = 250;
     static readonly IntPtr HWND_TOPMOST = new(-1);
     static readonly TimeSpan ResumeMin = TimeSpan.FromSeconds(3);
 
     [DllImport("user32.dll")]
     static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct RECT
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
+    [DllImport("user32.dll")]
+    static extern bool RedrawWindow(IntPtr hWnd, ref RECT update, IntPtr region, uint flags);
+
+    const uint RDW_INVALIDATE = 0x0001;
+    const uint RDW_ALLCHILDREN = 0x0080;
+    const uint RDW_UPDATENOW = 0x0100;
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int index);
@@ -62,6 +81,7 @@ sealed class PromptPopup : Form
     // Windows "Animation effects" (Accessibility > Visual effects). Off: popups fade but never slide or grow.
     static bool WindowsAnimates()
     {
+        if (AnimatesOverride is { } fixedValue) return fixedValue();
         var on = true;
         return !SystemParametersInfo(SPI_GETCLIENTAREAANIMATION, 0, ref on, 0) || on;
     }
@@ -73,6 +93,8 @@ sealed class PromptPopup : Form
 
     // Lets the UI self-check lay the stack out in a screen of its choosing. Never set by the app.
     internal static Func<Rectangle>? WorkingAreaOverride;
+
+    internal static Func<bool>? AnimatesOverride;
 
     // The device name of the screen picked in Settings.
     internal static Func<string?>? ScreenName;
@@ -89,18 +111,83 @@ sealed class PromptPopup : Form
     readonly bool _notice;
     readonly long _arrival = ++_arrivals;
     readonly float _scale;
-    readonly bool _moves = WindowsAnimates();
 
-    int EnterPx => _moves ? Px(EnterOffset) : 0;
-
-    // One timer drives every moving part. Each frame reads elapsed time from a Stopwatch, so the
-    // motion stays even when frames arrive late.
-    readonly System.Windows.Forms.Timer _frame = new() { Interval = FrameMs };
+    readonly Theme.FramePump _pump;
     readonly System.Windows.Forms.Timer _keepOnTop = new() { Interval = 500 };
 
-    readonly Stopwatch _enterClock = new();
+    sealed class Clock(long start = 0)
+    {
+        long _start = start;
+
+        public double Ms
+        {
+            get
+            {
+                if (_start == 0) _start = Stopwatch.GetTimestamp();
+                return Stopwatch.GetElapsedTime(_start).TotalMilliseconds;
+            }
+        }
+
+        public double T(double ms) => ms <= 0 ? 1 : Math.Min(1, Ms / ms);
+
+        public Clock From(double ms) => new(_start + (long)(ms * Stopwatch.Frequency / 1000));
+    }
+
+    sealed class Glide
+    {
+        Clock _clock = new();
+        double _from;
+        double _ms;
+        double? _push;
+        double _seen;
+        double _speed;
+
+        public bool Running { get; private set; }
+        public double Value { get; private set; }
+        public double To { get; private set; }
+
+        public void Go(double from, double to, double ms, double room, Clock clock)
+        {
+            var moving = Running && _speed != 0;
+            _from = Value = Running ? Value : from;
+            _clock = moving ? _clock.From(_seen) : clock;
+            _push = moving ? Theme.Ease.LimitPush(_from, to, _speed * ms, room) : null;
+            To = to;
+            _ms = ms;
+            _seen = 0;
+            if (!moving) _speed = 0;
+            Running = true;
+        }
+
+        public void Step()
+        {
+            var ms = _clock.Ms;
+            var t = _ms <= 0 ? 1 : Math.Min(1, ms / _ms);
+            var value = _push is { } push ? Theme.Ease.Continue(_from, To, push, t) : _from + (To - _from) * Theme.Ease.Decelerate(t);
+            if (ms > _seen) _speed = (value - Value) / (ms - _seen);
+            _seen = ms;
+            Value = value;
+            if (t >= 1) Stop();
+        }
+
+        public void Shift(double by)
+        {
+            _from += by;
+            Value += by;
+            To += by;
+        }
+
+        public void Stop()
+        {
+            Running = false;
+            _speed = 0;
+        }
+    }
+
+    Clock _enterClock = new();
     bool _entering;
-    int _enterDx;
+    int _enterPx;
+    int _dx;
 
     readonly bool _hasCountdown;
     readonly Stopwatch _countdownClock = new();
@@ -111,23 +198,22 @@ sealed class PromptPopup : Form
     bool _hovered;
     bool _countdownStopped;
     bool _shown;
+    double _barPainted = -1;
 
-    readonly Stopwatch _resizeClock = new();
-    bool _resizing;
-    int _resizeFrom;
-    int _resizeTo;
+    readonly Glide _resize = new();
     Action? _afterResize;
     int _collapsedHeight;
     bool _measured;
 
-    readonly Stopwatch _slideClock = new();
-    bool _sliding;
-    int _slideFrom;
-    int _slideY;
+    readonly Glide _slide = new();
 
-    readonly Stopwatch _fadeClock = new();
+    Clock _fadeClock = new();
     double _fadeFrom;
+    int _exitFromDx;
+    int _exitPx;
     bool _closing;
+
+    Bitmap? _avatar;
 
     bool _sawBusy;
     readonly Func<bool>? _busyProbe;
@@ -138,6 +224,7 @@ sealed class PromptPopup : Form
     bool _placed;
     bool _dwmRounded;
     bool _expanded;
+    readonly ChipButton? _openLogButton;
     readonly MarkAsButton? _markAsButton;
     readonly MarkAsPanel? _markAsPanel;
     readonly Action<MarkAsSelection>? _keepPick;
@@ -167,22 +254,24 @@ sealed class PromptPopup : Form
         Opacity = 0;
         Font = Theme.Body;
         Padding = new Padding(Px(PadLeft), Px(Pad), Px(Pad), Px(Pad));
+        AccessibleName = title;
+        AccessibleDescription = body;
 
         var chips = new List<Control>();
         var labels = new List<string>();
         if (openLog is not null)
         {
-            var open = new ChipButton("Open log", true, _scale) { TabStop = false };
-            open.Click += (_, _) =>
+            _openLogButton = new ChipButton("Open log", ButtonKind.Primary, _scale) { TabStop = false };
+            _openLogButton.Click += (_, _) =>
             {
                 if (_closing) return;
-                var choice = _expanded && _markAsPanel!.Choice.Changed ? _markAsPanel.Selection : null;
+                var choice = Picked ? _markAsPanel!.Selection : null;
                 _answered = true;
                 try { openLog(choice); }
                 finally { End(byUser: true); BeginFade(); }
             };
-            chips.Add(open);
-            labels.Add(open.Text);
+            chips.Add(_openLogButton);
+            labels.Add(_openLogButton.Text);
             _markAsButton = new MarkAsButton("Mark as", _scale) { TabStop = false };
             _markAsButton.Click += (_, _) => { if (!_closing) ToggleMarkAs(); };
             chips.Add(_markAsButton);
@@ -191,7 +280,8 @@ sealed class PromptPopup : Form
         for (var i = 0; i < buttons.Count; i++)
         {
             var (label, onClick) = buttons[i];
-            var b = new ChipButton(label, openLog is null && i == 0, _scale) { TabStop = false };
+            var kind = label == NeverLabel ? ButtonKind.Ghost : openLog is null && i == 0 && onClick is not null ? ButtonKind.Primary : ButtonKind.Secondary;
+            var b = new ChipButton(label, kind, _scale) { TabStop = false };
             b.Click += (_, _) =>
             {
                 if (_closing) return;
@@ -205,14 +295,15 @@ sealed class PromptPopup : Form
         for (var i = 0; i < chips.Count; i++) chips[i].Margin = new Padding(0, 0, i == chips.Count - 1 ? 0 : Px(ChipGap), 0);
         Width = WidthFor(_scale, Theme.ButtonFont, labels, openLog is not null);
 
+        var hit = Px(CloseSize);
         var close = new CloseButton(_scale)
         {
-            Size = new Size(Px(CloseSize), Px(CloseSize)),
-            Location = new Point(Width - Px(CloseSize) - Px(CloseInset), Px(CloseInset)),
+            Size = new Size(hit, hit),
+            Location = new Point(Width - Px(CloseCentre) - hit / 2, Px(CloseCentre) - hit / 2),
             TabStop = false,
             AccessibleName = "Close",
         };
-        close.Click += (_, _) => { End(byUser: true); BeginFade(); };
+        close.Click += (_, _) => CloseByUser();
 
         _layout = new FlowLayoutPanel
         {
@@ -224,33 +315,23 @@ sealed class PromptPopup : Form
             BackColor = Back,
         };
         var inner = Width - Padding.Horizontal;
-        var beside = inner - Px(CloseSize) - Px(CloseInset);
-        _layout.Controls.Add(new Label
+        var beside = close.Left - Px(Theme.S2) - Padding.Left;
+        _layout.Controls.Add(new ThemedLabel("Backloggd Logger", Theme.Caption, Theme.TextSubtle, beside)
         {
-            Text = "Backloggd Logger",
-            Font = Theme.Caption,
-            ForeColor = Theme.TextSubtle,
-            AutoSize = true,
-            MaximumSize = new Size(beside, 0),
+            BackColor = Back,
             Margin = new Padding(0, 0, 0, Px(Theme.S1)),
         });
-        _layout.Controls.Add(new Label
+        _layout.Controls.Add(new ThemedLabel(ThemedLabel.Shorten(title, Theme.PopupTitle, beside, TitleLines), Theme.PopupTitle, Theme.Text, beside)
         {
-            Text = title,
-            Font = Theme.Title,
-            ForeColor = Theme.Text,
-            AutoSize = true,
-            MaximumSize = new Size(beside, 0),
+            AccessibleName = title,
+            BackColor = Back,
             Margin = new Padding(0, 0, 0, Px(body.Length > 0 ? Theme.S1 : Theme.S3)),
         });
         if (body.Length > 0)
         {
-            _layout.Controls.Add(new Label
+            _layout.Controls.Add(new ThemedLabel(body, Theme.Body, Theme.TextMuted, inner)
             {
-                Text = body,
-                ForeColor = Theme.TextMuted,
-                AutoSize = true,
-                MaximumSize = new Size(inner, 0),
+                BackColor = Back,
                 Margin = new Padding(0, 0, 0, Px(Theme.S3)),
             });
         }
@@ -269,6 +350,8 @@ sealed class PromptPopup : Form
         {
             _markAsPanel = new MarkAsPanel(_scale) { Width = inner, Visible = false, Margin = new Padding(0, Px(Theme.S2), 0, 0) };
             _markAsPanel.Height = _markAsPanel.GetPreferredSize(Size.Empty).Height;
+            _markAsPanel.Changed += ShowPrimary;
+            _markAsPanel.Save += () => { _savePressed = true; CloseByUser(); };
             _layout.Controls.Add(_markAsPanel);
         }
 
@@ -278,7 +361,7 @@ sealed class PromptPopup : Form
         _layout.MouseDown += (_, _) => StopCountdown();
         StopCountdownOnMouseDown(_layout);
 
-        _frame.Tick += (_, _) => OnFrame();
+        _pump = new Theme.FramePump(this, OnFrame);
         _keepOnTop.Tick += (_, _) => RaiseAboveGame();
 
         if (timeout is { } t)
@@ -291,15 +374,25 @@ sealed class PromptPopup : Form
 
     int Px(int v) => (int)Math.Round(v * _scale);
 
-    // Says once how the popup ended: by the user, or without an answer. A changed Mark as choice is kept whenever
-    // it ends without one of its buttons; Skip, Never ask again and Open log keep nothing.
+    bool Picked => _expanded && _markAsPanel is { } panel && panel.Choice.CanSave;
+
+    bool _savePressed;
+
+    void ShowPrimary() => _openLogButton!.Kind = Picked ? ButtonKind.Secondary : ButtonKind.Primary;
+
+    void CloseByUser()
+    {
+        End(byUser: true);
+        BeginFade();
+    }
+
     void End(bool byUser)
     {
         if (_ended) return;
         _ended = true;
-        if (!_answered && _keepPick is not null && _expanded && _markAsPanel is { } panel && panel.Choice.Changed)
+        if (!_answered && _keepPick is not null && Picked && (_savePressed || _markAsPanel!.Choice.Changed))
         {
-            try { _keepPick(panel.Selection); }
+            try { _keepPick(_markAsPanel!.Selection); }
             catch (Exception ex) { Log.Write("errors", "popup keep pick: " + ex); }
         }
         try { _onEnded?.Invoke(byUser); }
@@ -313,10 +406,9 @@ sealed class PromptPopup : Form
     static Size MarkAsSize(string text, Font font, float scale)
     {
         var s = ChipSize(text, font, scale);
-        return new Size(s.Width + Scaled(ChevronGap + ChevronWidth, scale), s.Height);
+        return new Size(s.Width + Scaled(ChevronGap + ChevronSize, scale), s.Height);
     }
 
-    // 420 at 96 DPI scaled, or wider when the scaled buttons need more room on their one row.
     internal static int WidthFor(float scale, Font buttonFont, IReadOnlyList<string> labels, bool markAs)
     {
         var row = 0;
@@ -334,27 +426,59 @@ sealed class PromptPopup : Form
 
     internal bool CountdownRunning => _hasCountdown && _shown && _placed && !_countdownStopped && !_closing;
 
-    // Width of the countdown line for the time left right now; 0 once the countdown is stopped.
-    internal int CountdownWidth =>
-        _total > TimeSpan.Zero ? (int)Math.Round(Width * Math.Clamp(_remaining.TotalMilliseconds / _total.TotalMilliseconds, 0, 1)) : 0;
+    double CountdownEnd =>
+        _total > TimeSpan.Zero ? Width * Math.Clamp(_remaining.TotalMilliseconds / _total.TotalMilliseconds, 0, 1) : 0;
 
-    Rectangle BarRect => new(0, Height - Px(BarHeight), Width, Px(BarHeight));
+    internal int CountdownWidth => (int)Math.Round(CountdownEnd);
 
-    void OnFrame()
+    int BarPx => (int)Math.Round(BarHeight * _scale, MidpointRounding.AwayFromZero);
+
+    Rectangle BarRect => new(0, Height - BarPx, Width, BarPx);
+
+    bool OnFrame()
     {
-        if (IsDisposed) return;
+        try { return Step(); }
+        catch (Exception ex)
+        {
+            Log.Write("errors", "popup animation: " + ex);
+            if (_closing && !IsDisposed) Close();
+            return false;
+        }
+    }
+
+    bool Step()
+    {
+        if (IsDisposed) return false;
+        var moving = _entering || _slide.Running;
         if (_entering) StepEnter();
-        if (_sliding) StepSlide();
-        if (_entering || _sliding) PlaceWindow();
-        if (_resizing) StepResize();
+        if (_slide.Running) _slide.Step();
+        if (moving) PlaceWindow();
+        if (_resize.Running) StepResize();
         if (CountdownRunning) StepCountdown();
-        if (_closing) StepFade();
-        if (!IsDisposed && !_entering && !_sliding && !_resizing && !CountdownRunning && !_closing) _frame.Stop();
+        if (_closing) StepExit();
+        if (IsDisposed) return false;
+        var animating = _entering || _slide.Running || _resize.Running || _closing;
+        _pump.Slow = !animating;
+        return animating || CountdownRunning;
     }
 
     void Animate()
     {
-        if (!IsDisposed && !_frame.Enabled) _frame.Start();
+        if (!IsDisposed) _pump.RunAtFullRate();
+    }
+
+    void InvalidateBar()
+    {
+        var now = CountdownEnd;
+        if (_barPainted < 0)
+        {
+            Invalidate(BarRect);
+            return;
+        }
+        if (Math.Abs(now - _barPainted) * 255 < 1) return;
+        var from = (int)Math.Floor(Math.Min(now, _barPainted));
+        var to = (int)Math.Ceiling(Math.Max(now, _barPainted));
+        Invalidate(new Rectangle(from, BarRect.Y, to - from + 1, BarRect.Height));
     }
 
     void StepCountdown()
@@ -393,7 +517,7 @@ sealed class PromptPopup : Form
             End(byUser: false);
             BeginFade();
         }
-        else Invalidate(BarRect);
+        else InvalidateBar();
     }
 
     void StopCountdownOnMouseDown(Control parent)
@@ -426,6 +550,7 @@ sealed class PromptPopup : Form
         StopCountdown();
         _expanded = !_expanded;
         _markAsButton.Expanded = _expanded;
+        ShowPrimary();
         if (_expanded)
         {
             _markAsPanel.Visible = true;
@@ -440,21 +565,17 @@ sealed class PromptPopup : Form
     void ResizeTo(int height, Action? after)
     {
         _afterResize = after;
-        _resizeFrom = Height;
-        _resizeTo = height;
-        _resizing = true;
-        _resizeClock.Restart();
+        var distance = Math.Abs(height - Height) / _scale;
+        var ms = WindowsAnimates() ? Math.Clamp(ResizeMinMs + 0.4 * distance, ResizeMinMs, ResizeMaxMs) : 0;
+        _resize.Go(Height, height, ms, Math.Abs(_resize.To - _resize.Value), new Clock());
         Animate();
     }
 
     void StepResize()
     {
-        var t = _moves ? Math.Min(1.0, _resizeClock.ElapsedMilliseconds / (double)ResizeMs) : 1.0;
-        var ease = 1 - Math.Pow(1 - t, 3);
-        SetHeight((int)Math.Round(_resizeFrom + (_resizeTo - _resizeFrom) * ease));
-        if (t < 1.0) return;
-        _resizing = false;
-        _resizeClock.Stop();
+        _resize.Step();
+        SetHeight((int)Math.Round(_resize.Value));
+        if (_resize.Running) return;
         var after = _afterResize;
         _afterResize = null;
         after?.Invoke();
@@ -467,7 +588,7 @@ sealed class PromptPopup : Form
     bool StacksUp => _corner == PopupCorner.BottomRight;
 
     // The height the stack has to plan for: a popup that is growing counts at its final height.
-    int PlannedHeight => _resizing ? Math.Max(Height, _resizeTo) : Height;
+    int PlannedHeight => _resize.Running ? Math.Max(Height, (int)_resize.To) : Height;
 
     int Room => WorkingArea.Height - 2 * Px(Gap);
 
@@ -483,55 +604,56 @@ sealed class PromptPopup : Form
     static void Arrange(PopupCorner corner, bool animate)
     {
         var near = 0;
+        var clock = new Clock();
         foreach (var p in Stack(corner))
         {
-            p.MoveTo(p.TopFor(near, p.Height), animate);
+            p.MoveTo(p.TopFor(near, p.Height), animate, clock);
             near += p.Height + p.Px(Gap);
         }
     }
 
-    int CurrentY => _sliding ? _slideY : _final.Y;
+    int CurrentY => _slide.Running ? (int)Math.Round(_slide.Value) : _final.Y;
 
-    void MoveTo(int y, bool animate)
+    void MoveTo(int y, bool animate, Clock clock)
     {
         var x = WorkingArea.Right - Px(Gap) - Width;
-        var from = CurrentY;
-        _final = new Point(x, y);
         if (!IsHandleCreated || !Visible)
         {
-            _sliding = false;
-            Location = new Point(x + EnterPx, y);
+            _slide.Stop();
+            _final = new Point(x, y);
+            Location = new Point(x + _dx, y);
             return;
         }
-        if (animate && from != y)
+        if (_slide.Running && _final == new Point(x, y)) return;
+        if (animate)
         {
-            _slideFrom = from;
-            _slideY = from;
-            _slideClock.Restart();
-            _sliding = true;
-            Animate();
-        }
-        else
-        {
-            _sliding = false;
+            if (CurrentY != y && WindowsAnimates())
+            {
+                _slide.Go(CurrentY, y, SlideMs, Px(Gap), clock);
+                _final = new Point(x, y);
+                Animate();
+                return;
+            }
+            _slide.Stop();
+            _final = new Point(x, y);
             PlaceWindow();
+            return;
         }
+        Shift(y);
+        _final = new Point(x, _final.Y);
+        PlaceWindow();
+    }
+
+    void Shift(int y)
+    {
+        _slide.Shift(y - _final.Y);
+        _final = new Point(_final.X, y);
     }
 
     void PlaceWindow()
     {
         if (IsHandleCreated && !IsDisposed)
-            SetWindowPos(Handle, IntPtr.Zero, _final.X + _enterDx, CurrentY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-
-    void StepSlide()
-    {
-        var t = _moves ? Math.Min(1.0, _slideClock.ElapsedMilliseconds / (double)ResizeMs) : 1.0;
-        var ease = 1 - Math.Pow(1 - t, 3);
-        _slideY = (int)Math.Round(_slideFrom + (_final.Y - _slideFrom) * ease);
-        if (t < 1.0) return;
-        _sliding = false;
-        _slideClock.Stop();
+            SetWindowPos(Handle, IntPtr.Zero, _final.X + _dx, CurrentY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
     // Keeps the edge at the popup's corner still (bottom for bottom right, top for top right); the
@@ -539,17 +661,31 @@ sealed class PromptPopup : Form
     void SetHeight(int height)
     {
         if (height == Height || !IsHandleCreated || IsDisposed) return;
+        var old = Height;
         var near = 0;
         foreach (var p in Stack(_corner))
         {
             if (p == this) break;
             near += p.Height + p.Px(Gap);
         }
-        _sliding = false;
-        _final = new Point(_final.X, TopFor(near, height));
-        SetWindowPos(Handle, IntPtr.Zero, _final.X + _enterDx, _final.Y, Width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+        Shift(TopFor(near, height));
+        SetWindowPos(Handle, IntPtr.Zero, _final.X + _dx, CurrentY, Width, height, SWP_NOZORDER | SWP_NOACTIVATE);
         Arrange(_corner, animate: false);
-        Invalidate();
+        PaintStrip(old, height);
+    }
+
+    // Paints the rows a resize uncovers (and the bottom edge it moves) in this frame, children included, so the
+    // grown window never shows an unpainted strip until the next paint message.
+    void PaintStrip(int from, int to)
+    {
+        var rect = new RECT
+        {
+            Left = 0,
+            Top = Math.Max(0, Math.Min(from, to) - BarPx - 1),
+            Right = Width,
+            Bottom = Math.Max(from, to),
+        };
+        RedrawWindow(Handle, ref rect, IntPtr.Zero, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
     }
 
     void Measure()
@@ -604,7 +740,7 @@ sealed class PromptPopup : Form
             other.Hold();
             changed = true;
         }
-        if (changed) Arrange(_corner, animate: false);
+        if (changed) Arrange(_corner, animate: true);
         return target;
     }
 
@@ -614,8 +750,8 @@ sealed class PromptPopup : Form
         _placed = false;
         _countdownClock.Stop();
         _entering = false;
-        _sliding = false;
-        _enterDx = 0;
+        _slide.Stop();
+        _dx = 0;
         Waiting.Add(this);
         Waiting.Sort((a, b) => Math.Sign(a._arrival - b._arrival));
         Hide();
@@ -625,7 +761,7 @@ sealed class PromptPopup : Form
     // would dismiss it to make room the moment it came back, so it would only flash.
     static void BringBack(PopupCorner corner)
     {
-        if (Open.Any(p => p._corner == corner && p._resizing && !p.IsDisposed)) return;
+        if (Open.Any(p => p._corner == corner && p._resize.Running && !p.IsDisposed)) return;
         var skipped = false;
         var placed = false;
         foreach (var w in Waiting.Where(w => w._corner == corner).ToList())
@@ -691,21 +827,23 @@ sealed class PromptPopup : Form
     {
         RaiseAboveGame();
         _entering = true;
-        _enterDx = EnterPx;
-        _enterClock.Restart();
+        _enterPx = WindowsAnimates() ? Px(EnterOffset) : 0;
+        _dx = _enterPx;
+        PlaceWindow();
+        _enterClock = new Clock();
         if (CountdownRunning) _countdownClock.Start();
         Animate();
     }
 
     void StepEnter()
     {
-        var t = Math.Min(1.0, _enterClock.ElapsedMilliseconds / (double)EnterMs);
-        var ease = 1 - Math.Pow(1 - t, 3);
-        _enterDx = (int)Math.Round(EnterPx * (1 - ease));
-        Opacity = Math.Min(ease, MaxOpacity);
-        if (t < 1.0) return;
+        var ms = _enterClock.Ms;
+        _dx = (int)Math.Round(_enterPx * (1 - Theme.Ease.Decelerate(ms / EnterMs)));
+        Opacity = MaxOpacity * Theme.Ease.Easy(ms / EnterFadeMs);
+        if (ms < (_enterPx > 0 ? EnterMs : EnterFadeMs)) return;
+        _dx = 0;
+        Opacity = MaxOpacity;
         _entering = false;
-        _enterClock.Stop();
     }
 
     void BeginFade(bool reflow = true)
@@ -713,10 +851,16 @@ sealed class PromptPopup : Form
         if (_closing) return;
         _closing = true;
         _entering = false;
+        _resize.Stop();
+        _afterResize = null;
         _countdownClock.Stop();
         _fadeFrom = Opacity;
-        _fadeClock.Restart();
-        // A fading popup takes no clicks, so the popups that slide under it stay usable.
+        _exitFromDx = _dx;
+        _exitPx = WindowsAnimates() ? Px(ExitOffset) : 0;
+        _fadeClock = new Clock();
+        _keepOnTop.Stop();
+        foreach (var p in Stack(_corner)) p.RaiseAboveGame();
+        // It takes no clicks, so nothing it still covers is out of reach.
         if (IsHandleCreated)
             SetWindowLongPtr(Handle, GWL_EXSTYLE, (IntPtr)(GetWindowLongPtr(Handle, GWL_EXSTYLE).ToInt64() | WS_EX_TRANSPARENT));
         Animate();
@@ -725,12 +869,14 @@ sealed class PromptPopup : Form
         BringBack(_corner);
     }
 
-    void StepFade()
+    void StepExit()
     {
-        var t = Math.Min(1.0, _fadeClock.ElapsedMilliseconds / (double)ExitMs);
-        Opacity = _fadeFrom * (1 - t * t);
+        var t = _fadeClock.T(ExitMs);
+        Opacity = _fadeFrom * (1 - t) * (1 - t);
+        _dx = _exitFromDx + (int)Math.Round(_exitPx * Theme.Ease.Decelerate(t));
+        PlaceWindow();
         if (t < 1.0) return;
-        _frame.Stop();
+        _pump.Stop();
         Close();
     }
 
@@ -764,18 +910,32 @@ sealed class PromptPopup : Form
         protected override bool ShowFocusCues => false;
         protected override void OnMouseEnter(EventArgs e) { Hot = true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { Hot = false; Pressed = false; Invalidate(); base.OnMouseLeave(e); }
-        protected override void OnMouseDown(MouseEventArgs e) { Pressed = true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseMove(MouseEventArgs e) { if (Theme.DragPress(this, e, ref Hot, ref Pressed)) Invalidate(); base.OnMouseMove(e); }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left) { Pressed = true; Invalidate(); }
+            base.OnMouseDown(e);
+        }
+
         protected override void OnMouseUp(MouseEventArgs e) { Pressed = false; Invalidate(); base.OnMouseUp(e); }
     }
 
     sealed class ChipButton : NoFocusButton
     {
-        readonly ButtonKind _kind;
+        ButtonKind _kind;
         readonly float _scale;
 
-        public ChipButton(string text, bool primary, float scale)
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public ButtonKind Kind
         {
-            _kind = primary ? ButtonKind.Primary : ButtonKind.Secondary;
+            get => _kind;
+            set { _kind = value; Invalidate(); }
+        }
+
+        public ChipButton(string text, ButtonKind kind, float scale)
+        {
+            _kind = kind;
             _scale = scale;
             Text = text;
             Font = Theme.ButtonFont;
@@ -790,28 +950,23 @@ sealed class PromptPopup : Form
             Theme.PaintButton(e.Graphics, ClientRectangle, Back, _kind, Text, Font, true, Hot, Pressed, false, 0, Scaled(Theme.ControlRadius, _scale));
     }
 
-    // A 10 px x in text-subtle in a 24 px hit area; hover fills a raised square and turns it white. Strokes are
-    // 1.75 px through pixel centres: GDI+ antialiasing leaves a 1.5 px diagonal at about 70% of its color.
     sealed class CloseButton(float scale) : NoFocusButton
     {
-        internal const int Glyph = 10;
-
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
             g.Clear(Back);
-            Theme.Crisp(g);
             if (Hot)
             {
-                using var path = Theme.Round(new RectangleF(0, 0, Width, Height), 4 * scale);
-                using var brush = new SolidBrush(Pressed ? Theme.Highlight : Theme.Raised);
+                Theme.Crisp(g);
+                var body = new RectangleF(0, 0, Width, Height);
+                var radius = Scaled(Theme.ControlRadius, scale);
+                using var path = Theme.Round(body, radius);
+                using var brush = new SolidBrush(Pressed ? Theme.SurfaceAlt : Theme.Raised);
                 g.FillPath(brush, path);
+                Theme.ContrastEdge(g, body, radius, Hot, Pressed);
             }
-            using var pen = new Pen(Hot ? Theme.Text : Theme.TextSubtle, Math.Max(1.75f, 1.75f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-            var half = (int)Math.Round(Glyph * scale / 2);
-            float a = Width / 2 - half, b = Width / 2 + half;
-            g.DrawLine(pen, a, a, b, b);
-            g.DrawLine(pen, b, a, a, b);
+            Theme.DrawGlyph(g, Theme.GlyphClose, Scaled(CloseGlyph, scale), Hot ? Theme.Text : Theme.TextSubtle, ClientRectangle);
         }
     }
 
@@ -845,38 +1000,40 @@ sealed class PromptPopup : Form
             var g = e.Graphics;
             g.Clear(Back);
             Theme.Crisp(g);
-            var fill = Pressed ? Theme.SurfaceAlt : _expanded || Hot ? Theme.Highlight : Theme.Raised;
-            using (var path = Theme.Round(new RectangleF(0, 0, Width, Height), Scaled(Theme.ControlRadius, _scale)))
-            using (var brush = new SolidBrush(fill))
+            var body = new RectangleF(0, 0, Width, Height);
+            var radius = Scaled(Theme.ControlRadius, _scale);
+            using (var path = Theme.Round(body, radius))
+            using (var brush = new SolidBrush(Pressed ? Theme.SurfaceAlt : _expanded || Hot ? Theme.Highlight : Theme.Raised))
                 g.FillPath(brush, path);
+            if (_expanded && Hot && !Pressed) Theme.DrawEdge(g, body, radius, Theme.TextSubtle);
+            Theme.ContrastEdge(g, body, radius, Hot, Pressed);
             const TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter | TextFormatFlags.Left;
             var gap = Scaled(ChevronGap, _scale);
-            var chevron = Scaled(ChevronWidth, _scale);
+            var chevron = Scaled(ChevronSize, _scale);
             var tw = TextRenderer.MeasureText(g, Text, Font, Size.Empty, flags).Width;
             var x = (Width - tw - gap - chevron) / 2;
             TextRenderer.DrawText(g, Text, Font, new Rectangle(x, 0, tw + 1, Height), Theme.Text, flags);
-            var cx = x + tw + gap + chevron / 2f;
-            var cy = Height / 2f;
-            var dy = (_expanded ? -2f : 2f) * _scale;
-            var hw = 4 * _scale;
-            using var pen = new Pen(Theme.Text, 1.5f * _scale) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
-            g.DrawLines(pen, new[] { new PointF(cx - hw, cy - dy), new PointF(cx, cy + dy), new PointF(cx + hw, cy - dy) });
+            Theme.DrawGlyph(g, _expanded ? Theme.GlyphChevronUp : Theme.GlyphChevronDown, chevron, Theme.Text,
+                new Rectangle(x + tw + gap, 0, chevron, Height));
         }
     }
 
     sealed class MarkAsPanel : Control
     {
-        const int SectionGap = 8;
-        const int RowHeight = 30;
-        const int RowGap = 4;
-        const int ToggleHeight = 30;
-        const int ToggleGap = 8;
-        const int Square = 9;
-        const int Inset = 12;
-        const int IconSize = 12;
-        const int IconGap = 6;
-        const int NameGap = 8;
+        const int SectionGap = Theme.S2;
+        const int RowHeight = Theme.RowHeight;
+        const int RowGap = Theme.S1;
+        const int ToggleHeight = Theme.ButtonHeight;
+        const int ToggleGap = Theme.S2;
+        const int Square = Theme.StatusSquare;
+        const int Inset = Theme.S3;
+        const int IconSize = 14;
+        const int IconGap = Theme.S2;
+        const int NameGap = Theme.S2;
+        const int CheckSize = 12;
+        const int CheckGap = Theme.S2;
         const int ToggleCount = 3;
+        static readonly char[] ToggleGlyphs = { Theme.GlyphPlay, Theme.GlyphLibrary, Theme.GlyphGift };
 
         static readonly (PlayedStatus Status, string Name, string Description, Color Color)[] Statuses =
         {
@@ -888,6 +1045,10 @@ sealed class PromptPopup : Form
         };
 
         static readonly string[] ToggleNames = { "Playing", "Backlog", "Wishlist" };
+        const string SaveLabel = "Save";
+
+        static readonly int SaveItem = Statuses.Length + ToggleCount;
+        static readonly int ItemCount = SaveItem + 1;
 
         readonly MarkAsChoice _choice = new();
         readonly float _scale;
@@ -905,6 +1066,9 @@ sealed class PromptPopup : Form
             AccessibleRole = AccessibleRole.Grouping;
         }
 
+        public event Action? Changed;
+        public event Action? Save;
+
         int S(int v) => Scaled(v, _scale);
 
         public MarkAsChoice Choice => _choice;
@@ -915,29 +1079,68 @@ sealed class PromptPopup : Form
 
         int TogglesTop => RowsTop + Statuses.Length * S(RowHeight) + (Statuses.Length - 1) * S(RowGap) + S(SectionGap) + 1 + S(SectionGap);
 
-        public override Size GetPreferredSize(Size proposedSize) => new(Width, TogglesTop + S(ToggleHeight));
+        int SaveTop => TogglesTop + S(ToggleHeight) + S(SectionGap) + 1 + S(SectionGap);
+
+        public override Size GetPreferredSize(Size proposedSize) => new(Width, SaveTop + S(ToggleHeight));
 
         Rectangle ItemRect(int i)
         {
             if (i < Statuses.Length) return new Rectangle(0, RowsTop + i * (S(RowHeight) + S(RowGap)), Width, S(RowHeight));
+            if (i == SaveItem) return new Rectangle(0, SaveTop, Width, S(ToggleHeight));
             var t = i - Statuses.Length;
-            var w = (Width - S(ToggleGap) * (ToggleCount - 1)) / ToggleCount;
-            var x = t * (w + S(ToggleGap));
-            return new Rectangle(x, TogglesTop, t == ToggleCount - 1 ? Width - x : w, S(ToggleHeight));
+            var step = Width + S(ToggleGap);
+            var x = t * step / ToggleCount;
+            return new Rectangle(x, TogglesTop, (t + 1) * step / ToggleCount - S(ToggleGap) - x, S(ToggleHeight));
         }
 
         int ItemAt(Point p)
         {
-            for (var i = 0; i < Statuses.Length + ToggleCount; i++)
+            for (var i = 0; i < ItemCount; i++)
                 if (ItemRect(i).Contains(p)) return i;
             return -1;
         }
 
         void Choose(int i)
         {
+            if (i == SaveItem)
+            {
+                if (_choice.CanSave) Save?.Invoke();
+                return;
+            }
             if (i < Statuses.Length) _choice.Pick(Statuses[i].Status);
             else _choice.Toggle((Shelf)(i - Statuses.Length));
             Invalidate();
+            Changed?.Invoke();
+            AccessibilityNotifyClients(AccessibleEvents.StateChange, i);
+        }
+
+        protected override AccessibleObject CreateAccessibilityInstance() => new PanelAccess(this);
+
+        sealed class PanelAccess : ControlAccessibleObject
+        {
+            readonly ItemAccess[] _items;
+
+            public PanelAccess(MarkAsPanel panel) : base(panel) =>
+                _items = Enumerable.Range(0, ItemCount).Select(i => new ItemAccess(panel, this, i)).ToArray();
+
+            public override int GetChildCount() => _items.Length;
+            public override AccessibleObject? GetChild(int index) => index >= 0 && index < _items.Length ? _items[index] : null;
+        }
+
+        sealed class ItemAccess(MarkAsPanel panel, AccessibleObject parent, int i) : AccessibleObject
+        {
+            bool On => i < Statuses.Length ? panel._choice.Status == Statuses[i].Status : i < SaveItem && panel._choice.IsOn((Shelf)(i - Statuses.Length));
+
+            public override string? Name =>
+                i < Statuses.Length ? $"{Statuses[i].Name}, {Statuses[i].Description}" : i < SaveItem ? ToggleNames[i - Statuses.Length] : SaveLabel;
+            public override AccessibleRole Role =>
+                i < Statuses.Length ? AccessibleRole.RadioButton : i < SaveItem ? AccessibleRole.CheckButton : AccessibleRole.PushButton;
+            public override AccessibleStates State =>
+                On ? AccessibleStates.Checked : i == SaveItem && !panel._choice.CanSave ? AccessibleStates.Unavailable : AccessibleStates.None;
+            public override Rectangle Bounds => panel.RectangleToScreen(panel.ItemRect(i));
+            public override AccessibleObject? Parent => parent;
+            public override string? DefaultAction => i == SaveItem ? "Press" : On ? "Uncheck" : "Check";
+            public override void DoDefaultAction() => panel.Choose(i);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
@@ -957,7 +1160,7 @@ sealed class PromptPopup : Form
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
-            if (e.Button == MouseButtons.Left) { _pressed = ItemAt(e.Location); Invalidate(); }
+            if (e.Button == MouseButtons.Left) { _hot = _pressed = ItemAt(e.Location); Invalidate(); }
             base.OnMouseDown(e);
         }
 
@@ -981,10 +1184,15 @@ sealed class PromptPopup : Form
             {
                 g.FillRectangle(line, 0, 0, Width, 1);
                 g.FillRectangle(line, 0, TogglesTop - S(SectionGap) - 1, Width, 1);
+                g.FillRectangle(line, 0, SaveTop - S(SectionGap) - 1, Width, 1);
             }
             for (var i = 0; i < Statuses.Length; i++) PaintRow(g, i);
             for (var t = 0; t < ToggleCount; t++) PaintToggle(g, t);
+            var save = ItemRect(SaveItem);
+            Theme.PaintButton(g, save, Back, ButtonKind.Primary, SaveLabel, Theme.ButtonFont, _choice.CanSave, _hot == SaveItem, PressedOn(SaveItem), false, 0, S(Theme.ControlRadius));
         }
+
+        bool PressedOn(int i) => _pressed == i && _hot == i;
 
         const TextFormatFlags LabelFlags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter | TextFormatFlags.Left;
 
@@ -1007,35 +1215,42 @@ sealed class PromptPopup : Form
             return new Rectangle(x + S(IconSize) + S(IconGap), r.Y, w, r.Height);
         }
 
+        Rectangle CheckRect(Rectangle row) => new(row.Right - S(Inset) - S(CheckSize), row.Y, S(CheckSize), row.Height);
+
         void PaintRow(Graphics g, int i)
         {
             var (status, name, description, color) = Statuses[i];
             var r = ItemRect(i);
             var selected = _choice.Status == status;
-            var lit = selected || _pressed == i;
+            var pressed = PressedOn(i);
+            var hot = _hot == i;
+            var filled = pressed || selected || hot;
             var radius = S(Theme.ControlRadius);
             Theme.Crisp(g);
-            if (lit || _hot == i)
+            if (filled)
             {
                 using var path = Theme.Round(r, radius);
-                using var brush = new SolidBrush(lit ? Theme.Highlight : Theme.Raised);
+                using var brush = new SolidBrush(pressed ? Theme.SurfaceAlt : selected ? Theme.Highlight : Theme.Raised);
                 g.FillPath(brush, path);
             }
-            else
-            {
-                using var path = Theme.Round(new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1, r.Height - 1), radius - 0.5f);
-                using var pen = new Pen(Theme.Border);
-                g.DrawPath(pen, path);
-            }
+            else Theme.DrawEdge(g, r, radius, Theme.Border);
+            if (selected && hot && !pressed) Theme.DrawEdge(g, r, radius, Theme.TextSubtle);
+            if (filled) Theme.ContrastEdge(g, r, radius, hot, pressed);
             g.SmoothingMode = SmoothingMode.None;
+            var square = new Rectangle(r.X + S(Inset), r.Y + (r.Height - S(Square)) / 2, S(Square), S(Square));
+            if (filled)
+                using (var brush = new SolidBrush(Back))
+                    g.FillRectangle(brush, Rectangle.Inflate(square, S(1), S(1)));
             using (var brush = new SolidBrush(color))
-                g.FillRectangle(brush, r.X + S(Inset), r.Y + (r.Height - S(Square)) / 2, S(Square), S(Square));
+                g.FillRectangle(brush, square);
             var nameRect = NameRect(g, i);
             TextRenderer.DrawText(g, name, Theme.Body, nameRect, Theme.Text, LabelFlags);
             var descX = nameRect.Right + S(NameGap);
-            TextRenderer.DrawText(g, description, Theme.Caption, new Rectangle(descX, r.Y, Math.Max(0, r.Right - S(Inset) - descX), r.Height),
-                lit ? Theme.TextMuted : Theme.TextSubtle,
+            var check = CheckRect(r);
+            TextRenderer.DrawText(g, description, Theme.Caption, new Rectangle(descX, r.Y, Math.Max(0, check.X - S(CheckGap) - descX), r.Height),
+                selected || pressed ? Theme.TextMuted : Theme.TextSubtle,
                 TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.VerticalCenter | TextFormatFlags.Right | TextFormatFlags.EndEllipsis);
+            if (selected) Theme.DrawGlyph(g, Theme.GlyphCheck, S(CheckSize), Theme.Text, check);
         }
 
         void PaintToggle(Graphics g, int t)
@@ -1043,48 +1258,21 @@ sealed class PromptPopup : Form
             var i = Statuses.Length + t;
             var r = ItemRect(i);
             var on = _choice.IsOn((Shelf)t);
-            var pressed = _pressed == i;
+            var pressed = PressedOn(i);
             var hot = _hot == i;
             var fill = on
                 ? pressed ? Theme.AccentPressed : hot ? Theme.AccentHover : Theme.Accent
                 : pressed ? Theme.SurfaceAlt : hot ? Theme.Highlight : Theme.Raised;
-            var fore = on ? Color.White : Theme.Text;
+            var fore = on ? Theme.OnAccent : Theme.Text;
             Theme.Crisp(g);
             using (var path = Theme.Round(r, S(Theme.ControlRadius)))
             using (var brush = new SolidBrush(fill))
                 g.FillPath(brush, path);
+            if (on && hot && !pressed) Theme.DrawEdge(g, r, S(Theme.ControlRadius), Theme.HighContrast ? Theme.OnAccent : Theme.Link);
+            else Theme.ContrastEdge(g, r, S(Theme.ControlRadius), hot, pressed);
             var label = ToggleLabelRect(g, t);
-            var y = r.Y + (r.Height - S(IconSize)) / 2f;
-            var state = g.Save();
-            g.TranslateTransform(label.X - S(IconGap) - S(IconSize), y);
-            g.ScaleTransform(_scale, _scale);
-            using (var pen = new Pen(fore, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
-                DrawIcon(g, pen, t);
-            g.Restore(state);
+            Theme.DrawGlyph(g, on ? Theme.GlyphCheck : ToggleGlyphs[t], S(IconSize), fore, new Rectangle(label.X - S(IconGap) - S(IconSize), r.Y, S(IconSize), r.Height));
             TextRenderer.DrawText(g, ToggleNames[t], Theme.ButtonFont, label, fore, LabelFlags);
-        }
-
-        // Drawn in a 12 px box at the origin; the caller scales it.
-        static void DrawIcon(Graphics g, Pen pen, int t)
-        {
-            switch (t)
-            {
-                case 0:
-                    g.DrawPolygon(pen, new[] { new PointF(2, 1), new PointF(2, 11), new PointF(11, 6) });
-                    break;
-                case 1:
-                    g.DrawRectangle(pen, 0.75f, 2, 2.5f, 9.5f);
-                    g.DrawRectangle(pen, 4.75f, 0.5f, 2.5f, 11);
-                    g.DrawRectangle(pen, 8.75f, 3, 2.5f, 8.5f);
-                    break;
-                default:
-                    g.DrawRectangle(pen, 0.75f, 4, 10.5f, 2.5f);
-                    g.DrawRectangle(pen, 1.75f, 6.5f, 8.5f, 5);
-                    g.DrawLine(pen, 6, 4, 6, 11.5f);
-                    g.DrawBezier(pen, 6, 4, 4, 0.5f, 1.5f, 2, 6, 4);
-                    g.DrawBezier(pen, 6, 4, 8, 0.5f, 10.5f, 2, 6, 4);
-                    break;
-            }
         }
     }
 
@@ -1111,21 +1299,61 @@ sealed class PromptPopup : Form
         base.OnPaint(e);
         var g = e.Graphics;
         g.Clear(Back);
-        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-        g.DrawImage(AppAssets.Avatar, new Rectangle(Px(Pad), Px(Pad), Px(AvatarSize), Px(AvatarSize)));
-        g.PixelOffsetMode = PixelOffsetMode.Default;
+        var avatar = Avatar();
+        var at = new Rectangle(Px(Pad), Px(Pad), avatar.Width, avatar.Height);
+        if (e.ClipRectangle.IntersectsWith(at))
+        {
+            g.InterpolationMode = InterpolationMode.NearestNeighbor;
+            g.PixelOffsetMode = PixelOffsetMode.Half;
+            g.DrawImage(avatar, at);
+            g.PixelOffsetMode = PixelOffsetMode.Default;
+        }
         if (!_dwmRounded)
         {
             using var pen = new Pen(Theme.Border);
             g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
         }
-        var w = CountdownWidth;
-        if (w > 0)
+        var end = CountdownEnd;
+        var bar = BarRect;
+        if (e.ClipRectangle.IntersectsWith(bar)) _barPainted = end;
+        var full = (int)end;
+        if (full > 0)
         {
             using var brush = new SolidBrush(Theme.TextSubtle);
-            g.FillRectangle(brush, 0, Height - Px(BarHeight), w, Px(BarHeight));
+            g.FillRectangle(brush, 0, bar.Y, full, bar.Height);
         }
+        var alpha = (int)Math.Round((end - full) * 255);
+        if (alpha > 0 && full < Width)
+        {
+            using var brush = new SolidBrush(Color.FromArgb(alpha, Theme.TextSubtle));
+            g.FillRectangle(brush, full, bar.Y, 1, bar.Height);
+        }
+    }
+
+    Bitmap Avatar()
+    {
+        if (_avatar is not null) return _avatar;
+        var size = Px(AvatarSize);
+        var source = AppAssets.Avatar;
+        using var scaled = new Bitmap(size, size);
+        using (var g = Graphics.FromImage(scaled))
+        using (var wrap = new System.Drawing.Imaging.ImageAttributes())
+        {
+            // TileFlipXY: the edge pixels sample themselves instead of a transparent fringe.
+            wrap.SetWrapMode(WrapMode.TileFlipXY);
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.DrawImage(source, new Rectangle(0, 0, size, size), 0, 0, source.Width, source.Height, GraphicsUnit.Pixel, wrap);
+        }
+        var clipped = new Bitmap(size, size);
+        using (var g = Graphics.FromImage(clipped))
+        using (var brush = new TextureBrush(scaled))
+        using (var path = Theme.Round(new RectangleF(0, 0, size, size), Px(Theme.ControlRadius)))
+        {
+            Theme.Crisp(g);
+            g.FillPath(brush, path);
+        }
+        return _avatar = clipped;
     }
 
     protected override void OnLoad(EventArgs e)
@@ -1141,6 +1369,9 @@ sealed class PromptPopup : Form
         _shown = true;
         if (CountdownRunning) _lastCountdownTick = TimeSpan.Zero;
         StartEnter();
+        // It never takes the focus, so a screen reader is told that it is there.
+        AccessibilityObject.RaiseAutomationNotification(System.Windows.Forms.Automation.AutomationNotificationKind.Other,
+            System.Windows.Forms.Automation.AutomationNotificationProcessing.All, $"{AccessibleName}. {AccessibleDescription}");
     }
 
     void RaiseAboveGame()
@@ -1156,16 +1387,17 @@ sealed class PromptPopup : Form
         {
             End(byUser: false);
             // A held popup was shown once, so its keep-on-top timer still runs and would keep the form alive.
-            _frame.Dispose();
+            _pump.Dispose();
             _keepOnTop.Dispose();
+            _avatar?.Dispose();
+            _avatar = null;
         }
         base.Dispose(disposing);
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
-        _frame.Stop();
-        _frame.Dispose();
+        _pump.Stop();
         _keepOnTop.Stop();
         _keepOnTop.Dispose();
         var placed = Open.Remove(this);

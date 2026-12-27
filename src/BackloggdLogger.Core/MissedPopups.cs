@@ -33,13 +33,14 @@ public sealed class MissedPopup
     {
         MissedKind.Start => "Add as Playing?",
         MissedKind.AfterClose => "Add to Backloggd?",
-        MissedKind.Status => "Update your log?",
+        MissedKind.Status => Body,
         _ => GameId is not null && Body.Length > 0 ? Body : Title,
     };
 
-    // One entry per game and kind; notices without a game are told apart by their title.
+    internal bool IsUpdate => Action == MissedAction.OpenUrl;
+
     internal bool Replaces(MissedPopup other) =>
-        Kind == other.Kind && GameId == other.GameId && (GameId is not null || Title == other.Title);
+        Kind == other.Kind && GameId == other.GameId && (Kind != MissedKind.Notice || Title == other.Title || IsUpdate && other.IsUpdate);
 }
 
 public sealed class MissedPopups
@@ -86,6 +87,12 @@ public sealed class MissedPopups
         if (_items.Count == 0) return;
         _items.Clear();
         Changed?.Invoke();
+    }
+
+    public void DropInstalledUpdate(Version current)
+    {
+        var gone = _items.RemoveAll(m => m.IsUpdate && Releases.Newer(m.Title.Split(' ').FirstOrDefault(w => Version.TryParse(w, out _)), current) is null);
+        if (gone > 0) Changed?.Invoke();
     }
 
     // Drops entries past the age or the cap, and those of games that are gone or set to Never.

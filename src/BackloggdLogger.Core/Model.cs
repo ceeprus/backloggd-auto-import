@@ -79,6 +79,8 @@ public sealed class GameRecord
 
     public bool Asked { get; set; }
 
+    public bool AskAgain { get; set; }
+
     // When the app first saw the game (local time). MinValue when unknown: a record from before
     // the field existed gets its first session day or the state file's time on load (FillAddedAt).
     public DateTime AddedAt { get; set; }
@@ -393,11 +395,9 @@ public sealed class AppState
         set => _missed = value ?? new();
     }
 
-    // Records a popup nobody answered. Nothing is kept while popups are paused, or for a game that
-    // is gone or set to Never.
     public MissedPopup? RecordMissed(MissedPopup popup, DateTime now)
     {
-        if (PromptsPaused) return null;
+        if (PromptsPaused && popup.Kind != MissedKind.Notice) return null;
         if (popup.GameId is { } id && (!Games.TryGetValue(id, out var g) || g.Status == GameStatus.Never)) return null;
         _missed.Add(popup, now);
         return popup;
@@ -492,6 +492,10 @@ public sealed class MarkAsChoice
     }
 
     public bool Changed => Status is not null || !_on[0] || _on[1] || _on[2];
+
+    bool AnyShelfPressed => _touched.Contains(true);
+
+    public bool CanSave => Changed || AnyShelfPressed;
 
     public void Pick(PlayedStatus s)
     {

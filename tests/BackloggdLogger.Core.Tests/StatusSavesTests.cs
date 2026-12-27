@@ -32,7 +32,8 @@ public class StatusSavesTests
         Assert.Equal("Shelved, Backlog on, Wishlist off", mixed.Describe());
         Assert.Equal("Saved: Shelved, Backlog on, Wishlist off.", mixed.SavedBody());
         Assert.Equal("Saved: Playing on.", new StatusPick(null, true, null, null).SavedBody());
-        Assert.Equal("Couldn't save Shelved for Tessela", Shelved.FailedTitle("Tessela"));
+        Assert.Equal("Couldn't save your Mark as choice for Tessela", StatusPick.FailedTitle("Tessela"));
+        Assert.Equal("Shelved, Backlog on, Wishlist off. Open log to save it there.", mixed.FailedBody());
         Assert.True(new StatusPick(null, null, null, null).Empty);
         Assert.Equal("shelved", Shelved.StatusValue);
     }
@@ -221,7 +222,7 @@ public class StatusSavesTests
         s.Kick();
         Assert.Null(s.Next(Clear));
         Assert.Equal(Shelved, s.TakeOver(Id));
-        Assert.Equal("Didn't save Shelved for Tessela", Shelved.ExpiredTitle("Tessela"));
+        Assert.Equal("Didn't save your Mark as choice for Tessela", StatusPick.ExpiredTitle("Tessela"));
     }
 
     [Fact]

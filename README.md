@@ -12,7 +12,9 @@ Windows tray app. Logs the games you play on [Backloggd](https://backloggd.com) 
 
 1. Tray > **Open Backloggd window** and sign in.
 2. Play. Steam, Epic, GOG, Battle.net and emulator games are detected. Add anything else with tray > **Track a running game...**
-3. When a game closes, a popup offers **Open log** (log box with status and dates filled in) or **Mark as** (status only).
+3. When a game closes, a popup asks what to do:
+   - New game: **Playing** or **Finished** opens its log with the dates filled in.
+   - Game you already log: **Open log** opens it. **Mark as** sets its status, Playing, Backlog or Wishlist without opening it.
 
 ## Saved without asking
 

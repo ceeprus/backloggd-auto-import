@@ -1,10 +1,10 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using BackloggdLogger.Core;
 using Microsoft.Win32;
 
 namespace BackloggdLogger;
 
-// Row icons for Tracked games, loaded when a row is first drawn and kept per game id until the window closes.
 // Anything that fails is null, and the row draws the placeholder.
 sealed partial class GameIcons : IDisposable
 {
@@ -21,21 +21,22 @@ sealed partial class GameIcons : IDisposable
     // Helpers that ship next to a game's exe and are never the game itself.
     static readonly string[] NotTheGame = { "unins", "crash", "unitycrashhandler", "launcher", "setup", "vc_redist", "dxsetup", "ue4prereq" };
 
-    public Image? For(GameRecord g)
+    public Image? For(GameRecord g, int px = Theme.IconSize)
     {
-        if (_cache.TryGetValue(g.Id, out var image)) return image;
-        try { image = Load(g); }
+        var key = $"{g.Id}|{px}";
+        if (_cache.TryGetValue(key, out var image)) return image;
+        try { image = Load(g, px); }
         catch (Exception) { image = null; }
-        _cache[g.Id] = image;
+        _cache[key] = image;
         return image;
     }
 
     // An icon by exe path alone (the window picker has no game record yet), cached per path.
-    public Image? ForExe(string exePath)
+    public Image? ForExe(string exePath, int px = Theme.IconSize)
     {
-        var key = "exe:" + exePath.ToLowerInvariant();
+        var key = $"exe:{exePath.ToLowerInvariant()}|{px}";
         if (_cache.TryGetValue(key, out var image)) return image;
-        try { image = ExeIcon(exePath); }
+        try { image = ExeIcon(exePath, px); }
         catch (Exception) { image = null; }
         _cache[key] = image;
         return image;
@@ -43,21 +44,25 @@ sealed partial class GameIcons : IDisposable
 
     internal int Loaded => _cache.Count;
 
-    static readonly Font InitialFont = new("Segoe UI Semibold", 8.25f);
-
-    // The icon scaled to a pixel size once (bicubic) and kept, so a repaint is a straight copy of
-    // pixels. Keyed by the source picture and the size; the copies go with the cache.
     readonly Dictionary<(Image Source, Size Size), Bitmap> _scaled = new();
 
-    Bitmap Scaled(Image source, Size size)
+    Bitmap Scaled(Image source, Size size, int radius)
     {
         if (_scaled.TryGetValue((source, size), out var bitmap)) return bitmap;
-        bitmap = new Bitmap(size.Width, size.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-        using (var g = Graphics.FromImage(bitmap))
+        using var square = new Bitmap(size.Width, size.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(square))
         {
             g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
             g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
             g.DrawImage(source, new Rectangle(Point.Empty, size));
+        }
+        bitmap = new Bitmap(size.Width, size.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        using (var g = Graphics.FromImage(bitmap))
+        using (var brush = new TextureBrush(square))
+        using (var path = Theme.Round(new RectangleF(PointF.Empty, size), radius))
+        {
+            Theme.Crisp(g);
+            g.FillPath(brush, path);
         }
         _scaled[(source, size)] = bitmap;
         return bitmap;
@@ -65,14 +70,12 @@ sealed partial class GameIcons : IDisposable
 
     internal int ScaledCount => _scaled.Count;
 
-    // The icon scaled into r, or with no icon the name's first letter in text-subtle on a surface
-    // tile (radius 4), so the row still has a picture and nothing that looks like a control.
     public void Draw(Graphics g, Rectangle r, Image? image, string? name, int radius)
     {
         var state = g.Save();
         if (image is not null && r.Width > 0 && r.Height > 0)
         {
-            var scaled = Scaled(image, r.Size);
+            var scaled = Scaled(image, r.Size, radius);
             g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
             g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
             g.DrawImage(scaled, r, 0, 0, scaled.Width, scaled.Height, GraphicsUnit.Pixel);
@@ -84,17 +87,19 @@ sealed partial class GameIcons : IDisposable
         using (var brush = new SolidBrush(Theme.Surface))
             g.FillPath(brush, path);
         g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Default;
-        var initial = name?.Trim() is { Length: > 0 } n ? char.ToUpper(n[0], System.Globalization.CultureInfo.CurrentCulture).ToString() : "";
-        TextRenderer.DrawText(g, initial, InitialFont, r, Theme.TextSubtle, Theme.Surface,
+        TextRenderer.DrawText(g, Initial(name), Theme.CaptionStrong, r, Theme.TextSubtle, Theme.Surface,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
         g.Restore(state);
     }
 
-    Image? Load(GameRecord g)
+    internal static string Initial(string? name) =>
+        name?.Trim() is { Length: > 0 } n ? StringInfo.GetNextTextElement(n).ToUpper(CultureInfo.CurrentCulture) : "";
+
+    Image? Load(GameRecord g, int px)
     {
         if (GameIds.IsSteam(g.Id) && uint.TryParse(g.Id["steam:".Length..], out var appId))
-            return SteamIcon(appId) ?? ExeIcon(SteamExe(appId));
-        return ExeIcon(g.ExePath ?? g.EmulatorExe ?? g.LauncherExe);
+            return SteamIcon(appId) ?? ExeIcon(SteamExe(appId), px);
+        return ExeIcon(g.ExePath ?? g.EmulatorExe ?? g.LauncherExe, px);
     }
 
     string? SteamRoot()
@@ -145,10 +150,12 @@ sealed partial class GameIcons : IDisposable
         return null;
     }
 
-    static Image? ExeIcon(string? exe)
+    // The exe's own first icon at px; an exe with no icon gives null (the initial tile), never the
+    // shell's generic program icon.
+    static Image? ExeIcon(string? exe, int px)
     {
         if (exe is null || !File.Exists(exe)) return null;
-        using var icon = Icon.ExtractAssociatedIcon(exe);
+        using var icon = Icon.ExtractIcon(exe, 0, Math.Max(1, px));
         return icon?.ToBitmap();
     }
 

@@ -26,9 +26,11 @@ public sealed record StatusPick(PlayedStatus? Status, bool? Playing, bool? Backl
     public string SavedBody() =>
         Status is { } s && Playing is null && Backlog is null && Wishlist is null ? $"Saved as {s}." : $"Saved: {Describe()}.";
 
-    public string FailedTitle(string game) => $"Couldn't save {Describe()} for {game}";
+    public static string FailedTitle(string game) => $"Couldn't save your Mark as choice for {game}";
 
-    public string ExpiredTitle(string game) => $"Didn't save {Describe()} for {game}";
+    public string FailedBody() => $"{Describe()}. Open log to save it there.";
+
+    public static string ExpiredTitle(string game) => $"Didn't save your Mark as choice for {game}";
 }
 
 public sealed record StatusJob(string GameId, string Slug, StatusPick Pick);

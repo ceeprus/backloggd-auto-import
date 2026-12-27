@@ -47,6 +47,32 @@ public class MissedPopupsTests : IDisposable
     }
 
     [Fact]
+    public void Two_different_notices_about_one_game_are_both_kept()
+    {
+        var s = State("steam:1");
+        MissedPopup About(string title) => new() { GameId = "steam:1", Kind = MissedKind.Notice, Title = title, Action = MissedAction.OpenLog };
+        s.RecordMissed(About("Couldn't add play time"), Now.AddMinutes(-3));
+        s.RecordMissed(About("Couldn't save your choice"), Now.AddMinutes(-2));
+        s.RecordMissed(About("Couldn't save your choice"), Now);
+        Assert.Equal(new[] { "Couldn't save your choice", "Couldn't add play time" }, s.MissedPopups.Items.Select(m => m.Title));
+    }
+
+    [Fact]
+    public void One_update_notice_is_kept_until_its_version_is_installed()
+    {
+        var s = State();
+        MissedPopup Update(string version) => new() { Kind = MissedKind.Notice, Title = $"Backloggd Logger {version} is available", Action = MissedAction.OpenUrl, ActionPath = Releases.Page };
+        s.RecordMissed(Notice("Stopped saving to Backloggd"), Now.AddMinutes(-3));
+        s.RecordMissed(Update("1.5.0"), Now.AddMinutes(-2));
+        s.RecordMissed(Update("1.6.0"), Now);
+        Assert.Equal(new[] { "Backloggd Logger 1.6.0 is available", "Stopped saving to Backloggd" }, s.MissedPopups.Items.Select(m => m.Title));
+        s.MissedPopups.DropInstalledUpdate(new Version(1, 5, 0, 0));
+        Assert.Equal(2, s.MissedPopups.Count);
+        s.MissedPopups.DropInstalledUpdate(new Version(1, 6, 0, 0));
+        Assert.Equal(new[] { "Stopped saving to Backloggd" }, s.MissedPopups.Items.Select(m => m.Title));
+    }
+
+    [Fact]
     public void Notices_without_a_game_replace_only_the_same_notice()
     {
         var s = State();
@@ -58,12 +84,21 @@ public class MissedPopupsTests : IDisposable
     }
 
     [Fact]
-    public void Nothing_is_recorded_while_popups_are_paused()
+    public void No_question_is_recorded_while_popups_are_paused()
     {
         var s = State("steam:1");
         s.PromptsPaused = true;
         Assert.Null(s.RecordMissed(Start("steam:1"), Now));
         Assert.Empty(s.MissedPopups.Items);
+    }
+
+    [Fact]
+    public void A_notice_is_kept_while_popups_are_paused()
+    {
+        var s = State("steam:1");
+        s.PromptsPaused = true;
+        Assert.NotNull(s.RecordMissed(Notice("Settings file was unreadable"), Now));
+        Assert.Single(s.MissedPopups.Items);
     }
 
     [Fact]
@@ -185,6 +220,7 @@ public class MissedPopupsTests : IDisposable
     [InlineData(MissedKind.Start, "steam:1", "FEZ started", "Add it to Backloggd as Playing?", "Add as Playing?")]
     [InlineData(MissedKind.AfterClose, "steam:1", "FEZ closed, 5m", "Add it to Backloggd?", "Add to Backloggd?")]
     [InlineData(MissedKind.Status, "steam:1", "FEZ closed, 5m", "Update your log?", "Update your log?")]
+    [InlineData(MissedKind.Status, "steam:1", "FEZ closed, 5m", "Add it to Backloggd as Playing?", "Add it to Backloggd as Playing?")]
     [InlineData(MissedKind.Notice, "steam:1", "Couldn't add play time to Backloggd for FEZ", "Add 1h 28m for Nov 10 in the log.", "Add 1h 28m for Nov 10 in the log.")]
     [InlineData(MissedKind.Notice, null, "Stopped adding play time to Backloggd", "The app's hidden Backloggd window got focus.", "Stopped adding play time to Backloggd")]
     [InlineData(MissedKind.Notice, "steam:1", "Only a title", "", "Only a title")]

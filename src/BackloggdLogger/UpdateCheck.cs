@@ -38,9 +38,7 @@ sealed class UpdateCheck : IDisposable
         {
             var (tag, url) = await LatestAsync();
             if (Releases.Newer(tag, Current) is not { } latest || _state.UpdateNotified == latest.ToString(3)) return;
-            _state.UpdateNotified = latest.ToString(3);
-            _save();
-            _notify(latest, Current, Releases.SafeUrl(url));
+            Announce(latest, url);
         }
         catch (Exception ex)
         {
@@ -51,6 +49,31 @@ sealed class UpdateCheck : IDisposable
         }
     }
 
+    public string? FoundUrl { get; private set; }
+
+    internal static Func<Task<(string? Tag, string? Url)>>? LatestOverride;
+
+    public async Task OfferAfterGameAsync(Func<bool> gameRunning, int pollMs = 5000)
+    {
+        if (_waiting) return;
+        _waiting = true;
+        ForgetAnnounced();
+        while (gameRunning() && !_disposed) await Task.Delay(pollMs);
+        _waiting = false;
+        if (_disposed) return;
+        try { await CheckNowAsync(); }
+        catch (Exception ex) { Log.Write("update", "check after the game failed: " + ex.Message); }
+    }
+
+    void ForgetAnnounced()
+    {
+        _state.UpdateNotified = null;
+        _save();
+    }
+
+    bool _waiting;
+    bool _disposed;
+
     // The user's own check from Settings: it runs whatever the setting, a running game or an
     // earlier announcement say. The newer version, or null when this one is the latest; throws
     // when GitHub can't be reached.
@@ -58,14 +81,21 @@ sealed class UpdateCheck : IDisposable
     {
         var (tag, url) = await LatestAsync();
         if (Releases.Newer(tag, Current) is not { } latest) return null;
+        Announce(latest, url);
+        return latest;
+    }
+
+    void Announce(Version latest, string? url)
+    {
         _state.UpdateNotified = latest.ToString(3);
         _save();
-        _notify(latest, Current, Releases.SafeUrl(url));
-        return latest;
+        FoundUrl = Releases.SafeUrl(url);
+        _notify(latest, Current, FoundUrl);
     }
 
     static async Task<(string? Tag, string? Url)> LatestAsync()
     {
+        if (LatestOverride is { } latest) return await latest();
         var (tag, url, _) = await LatestReleaseAsync();
         return (tag, url);
     }
@@ -88,5 +118,9 @@ sealed class UpdateCheck : IDisposable
         return http;
     }
 
-    public void Dispose() => _timer.Dispose();
+    public void Dispose()
+    {
+        _disposed = true;
+        _timer.Dispose();
+    }
 }

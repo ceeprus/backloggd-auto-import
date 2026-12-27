@@ -6,45 +6,144 @@ namespace BackloggdLogger;
 
 enum ButtonKind { Primary, Secondary, Danger, Ghost }
 
-static class Theme
+static partial class Theme
 {
-    public static readonly Color Surface = Hex("#16181c");
-    public static readonly Color SurfaceAlt = Hex("#242832");
-    public static readonly Color Raised = Hex("#30394c");
-    public static readonly Color Highlight = Hex("#3f4b64");
-    public static readonly Color Border = Hex("#3b414e");
-    public static readonly Color BorderStrong = Hex("#6b7a96");
-    public static readonly Color Text = Hex("#FFFFFF");
-    public static readonly Color TextMuted = Hex("#cbd4dc");
-    public static readonly Color TextSubtle = Hex("#a3aeb8");
-    public static readonly Color Accent = Hex("#D63370");
-    public static readonly Color AccentHover = Hex("#CF2F6B");
-    public static readonly Color AccentPressed = Hex("#BF2860");
-    public static readonly Color Focus = Hex("#839df9");
-    public static readonly Color Danger = Hex("#FF7B72");
-    public static readonly Color Link = Hex("#fc6399");
+    public static readonly bool HighContrast = SystemInformation.HighContrast || AppContext.TryGetSwitch("BackloggdLogger.HighContrast", out var forced) && forced;
 
-    public static readonly Color StatusPlayed = Hex("#ea377a");
-    public static readonly Color StatusCompleted = Hex("#43b94f");
-    public static readonly Color StatusRetired = Hex("#4b7bd4");
-    public static readonly Color StatusShelved = Hex("#e69b3e");
-    public static readonly Color StatusAbandoned = Hex("#ea4747");
+    static Color Token(string hex, Color contrast) => HighContrast ? contrast : Hex(hex);
 
-    public static readonly Font Title = new("Segoe UI Semibold", 12f);
-    public static readonly Font Body = new("Segoe UI", 9.75f);
-    public static readonly Font Caption = new("Segoe UI", 8.25f);
-    public static readonly Font ButtonFont = new("Segoe UI", 9.5f);
+    public static readonly Color Surface = Token("#16181c", SystemColors.Window);
+    public static readonly Color SurfaceAlt = Token("#242832", SystemColors.Window);
+    public static readonly Color Raised = Token("#30394c", SystemColors.Window);
+    public static readonly Color Highlight = Token("#3f4b64", SystemColors.Window);
+    public static readonly Color Border = Token("#3b414e", SystemColors.WindowText);
+    public static readonly Color BorderStrong = Token("#6b7a96", SystemColors.WindowText);
+    public static readonly Color Text = Token("#FFFFFF", SystemColors.WindowText);
+    public static readonly Color TextMuted = Token("#cbd4dc", SystemColors.WindowText);
+    public static readonly Color TextSubtle = Token("#a3aeb8", SystemColors.WindowText);
+    public static readonly Color Accent = Token("#D63370", SystemColors.Highlight);
+    public static readonly Color AccentHover = Token("#CF2F6B", SystemColors.Highlight);
+    public static readonly Color AccentPressed = Token("#BF2860", SystemColors.Highlight);
+    public static readonly Color Focus = Token("#839df9", SystemColors.Highlight);
+    public static readonly Color Danger = Token("#FF7B72", SystemColors.WindowText);
+    public static readonly Color Link = Token("#fc6399", SystemColors.HotTrack);
+    public static readonly Color OnAccent = Token("#FFFFFF", SystemColors.HighlightText);
+    public static readonly Color TextDisabled = Token("#7f8995", SystemColors.GrayText);
 
-    public const int ControlRadius = 6;
+    public static readonly Color StatusPlayed = Token("#ea377a", SystemColors.WindowText);
+    public static readonly Color StatusCompleted = Token("#43b94f", SystemColors.WindowText);
+    public static readonly Color StatusRetired = Token("#4b7bd4", SystemColors.WindowText);
+    public static readonly Color StatusShelved = Token("#e69b3e", SystemColors.WindowText);
+    public static readonly Color StatusAbandoned = Token("#ea4747", SystemColors.WindowText);
+
+    // Installed family names, read once: the Segoe UI Variable optical sizes ship with Windows 11 only.
+    // GDI truncates face names at 31 characters, hence "Semibol" and "Semib".
+    static readonly HashSet<string> Installed = InstalledFamilies();
+
+    public static readonly Font Caption = UiFont("Segoe UI Variable Small", "Segoe UI", 9f);
+    public static readonly Font CaptionStrong = UiFont("Segoe UI Variable Small Semibol", "Segoe UI Semibold", 9f);
+    public static readonly Font Body = UiFont("Segoe UI Variable Text", "Segoe UI", 10.5f);
+    public static readonly Font BodyStrong = UiFont("Segoe UI Variable Text Semibold", "Segoe UI Semibold", 10.5f);
+    public static readonly Font PopupTitle = UiFont("Segoe UI Variable Text Semibold", "Segoe UI Semibold", 12f);
+    public static readonly Font Title = UiFont("Segoe UI Variable Display Semib", "Segoe UI Semibold", 15f);
+    public static readonly Font ButtonFont = Body;
+
+    public static readonly string GlyphFamily = Installed.Contains("Segoe Fluent Icons") ? "Segoe Fluent Icons" : "Segoe MDL2 Assets";
+
+    public const char GlyphClose = '\uE8BB';
+    public const char GlyphChevronDown = '\uE70D';
+    public const char GlyphChevronUp = '\uE70E';
+    public const char GlyphChevronRight = '\uE76C';
+    public const char GlyphPlay = '\uE768';
+    public const char GlyphLibrary = '\uE8F1';
+    public const char GlyphGift = '\uE719';
+    public const char GlyphCheck = '\uE73E';
+
+    public const int ControlRadius = 4;
+    public const int WindowRadius = 8;
     public const int S1 = 4;
     public const int S2 = 8;
     public const int S3 = 12;
     public const int S4 = 16;
     public const int S5 = 24;
-    public const int ButtonHeight = 30;
+    public const int ButtonHeight = 32;
+    public const int InputHeight = 32;
+    public const int RowHeight = 32;
+    public const int PickerRowHeight = 44;
+    public const int MenuItemHeight = 32;
+    public const int IconSize = 20;
+    public const int IconColumn = 36;
+    public const int DialogWidth = 400;
+    public const int NumberInputWidth = 64;
+    public const int SpinWidth = 24;
+    public const int StatusSquare = 8;
     public const int ButtonPadding = 12;
     public const int PopupButtonPadding = 8;
     public const int FocusPad = 3;
+
+    static HashSet<string> InstalledFamilies()
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using var fonts = new System.Drawing.Text.InstalledFontCollection();
+            foreach (var family in fonts.Families) names.Add(family.Name);
+        }
+        catch (Exception) { }
+        return names;
+    }
+
+    static Font UiFont(string variable, string fallback, float points) => new(Installed.Contains(variable) ? variable : fallback, points);
+
+    static readonly Dictionary<int, Font> GlyphFonts = new();
+    static readonly int SystemDpi = SystemDpiNow();
+
+    static int SystemDpiNow()
+    {
+        using var probe = new Control();
+        return probe.DeviceDpi;
+    }
+
+    public static Font GlyphFont(int sizePx)
+    {
+        sizePx = Math.Max(1, sizePx);
+        if (!GlyphFonts.TryGetValue(sizePx, out var font))
+            GlyphFonts[sizePx] = font = new Font(GlyphFamily, sizePx * 72f / SystemDpi);
+        return font;
+    }
+
+    // Greyscale smoothing: ClearType puts orange and blue fringes on thin diagonal strokes.
+    public static void DrawGlyph(Graphics g, char glyph, int sizePx, Color color, Rectangle rect)
+    {
+        var hint = g.TextRenderingHint;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        TextRenderer.DrawText(g, glyph.ToString(), GlyphFont(sizePx), rect, color,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoClipping);
+        g.TextRenderingHint = hint;
+    }
+
+    public static void PaintRowFill(Graphics g, Rectangle cell, Rectangle row, bool selected, bool hot)
+    {
+        using (var brush = new SolidBrush(selected ? Highlight : hot ? Raised : SurfaceAlt)) g.FillRectangle(brush, cell);
+        if (!HighContrast || !(selected || hot)) return;
+        var state = g.Save();
+        g.SetClip(cell, CombineMode.Intersect);
+        using (var pen = new Pen(selected ? Focus : BorderStrong)) g.DrawRectangle(pen, row.X, row.Y, row.Width - 1, row.Height - 1);
+        g.Restore(state);
+    }
+
+    public static void PaintSelectionPill(Graphics g, Rectangle row, float scale = 1f)
+    {
+        var w = Math.Max(2, (int)Math.Round(3 * scale, MidpointRounding.AwayFromZero));
+        var h = Math.Min(row.Height, (int)Math.Round(16 * scale));
+        var pill = new Rectangle(row.X + (int)Math.Round(4 * scale), row.Y + (row.Height - h) / 2, w, h);
+        var state = g.Save();
+        Crisp(g);
+        using (var path = Round(pill, w / 2f))
+        using (var brush = new SolidBrush(HighContrast ? Accent : Link))
+            g.FillPath(brush, path);
+        g.Restore(state);
+    }
 
     const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
@@ -77,12 +176,14 @@ static class Theme
 
     public static void DarkTitleBar(IntPtr hwnd)
     {
+        if (HighContrast) return;
         Dwm(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
         Dwm(hwnd, DWMWA_CAPTION_COLOR, ColorRef(Surface));
     }
 
     public static void DarkControl(IntPtr hwnd, string theme = "DarkMode_Explorer")
     {
+        if (HighContrast) return;
         try { SetWindowTheme(hwnd, theme, null); }
         catch (Exception) { }
     }
@@ -107,6 +208,39 @@ static class Theme
         return path;
     }
 
+    // Windows sends no leave message while the mouse is held down, so a press dragged off a button follows the
+    // pointer here: off it the button looks at rest (letting go does nothing), back on it pressed again.
+    public static bool DragPress(Control c, MouseEventArgs e, ref bool hot, ref bool pressed)
+    {
+        if (e.Button != MouseButtons.Left || !c.Capture) return false;
+        var inside = c.ClientRectangle.Contains(e.Location);
+        if (hot == inside && pressed == inside) return false;
+        hot = pressed = inside;
+        return true;
+    }
+
+    public static void DrawEdge(Graphics g, RectangleF body, float radius, Color color, bool ellipse = false)
+    {
+        var r = new RectangleF(body.X + 0.5f, body.Y + 0.5f, body.Width - 1, body.Height - 1);
+        using var path = ellipse ? EllipsePath(r) : Round(r, Math.Max(0.5f, radius - 0.5f));
+        using var pen = new Pen(color);
+        g.DrawPath(pen, path);
+    }
+
+    public static void ContrastEdge(Graphics g, RectangleF body, float radius, bool hot, bool pressed)
+    {
+        if (!HighContrast) return;
+        DrawEdge(g, body, radius, hot || pressed ? Focus : BorderStrong);
+        if (pressed) DrawEdge(g, RectangleF.Inflate(body, -1, -1), radius - 1, Focus);
+    }
+
+    public static GraphicsPath EllipsePath(RectangleF r)
+    {
+        var path = new GraphicsPath();
+        path.AddEllipse(r);
+        return path;
+    }
+
     public static Size ButtonSize(string text, Font font, float scale, int pad, int sidePadding = ButtonPadding)
     {
         var t = TextRenderer.MeasureText(text, font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
@@ -116,17 +250,16 @@ static class Theme
     public static void PaintButton(Graphics g, Rectangle client, Color parentBack, ButtonKind kind, string text, Font font,
         bool enabled, bool hot, bool pressed, bool focusRing, int pad, float radius)
     {
-        g.Clear(parentBack);
+        using (var back = new SolidBrush(parentBack)) g.FillRectangle(back, client);
         Crisp(g);
         var body = Rectangle.Inflate(client, -pad, -pad);
         Color fill;
-        Color border = Color.Empty;
+        var border = !HighContrast ? Color.Empty : enabled && (hot || pressed) ? Focus : enabled ? BorderStrong : TextDisabled;
         Color fore;
         if (!enabled)
         {
-            fill = parentBack;
-            border = Border;
-            fore = TextSubtle;
+            fill = SurfaceAlt;
+            fore = TextDisabled;
         }
         else
         {
@@ -134,11 +267,12 @@ static class Theme
             {
                 case ButtonKind.Primary:
                     fill = pressed ? AccentPressed : hot ? AccentHover : Accent;
-                    fore = Color.White;
+                    if (hot && !pressed) border = HighContrast ? OnAccent : Link;
+                    fore = OnAccent;
                     break;
                 case ButtonKind.Danger:
                     fill = pressed ? SurfaceAlt : Raised;
-                    if (hot || pressed) border = Danger;
+                    if ((hot || pressed) && !HighContrast) border = Danger;
                     fore = Danger;
                     break;
                 case ButtonKind.Ghost:
@@ -154,45 +288,74 @@ static class Theme
         using (var path = Round(body, radius))
         using (var brush = new SolidBrush(fill))
             g.FillPath(brush, path);
-        if (!border.IsEmpty)
-        {
-            using var path = Round(new RectangleF(body.X + 0.5f, body.Y + 0.5f, body.Width - 1, body.Height - 1), radius - 0.5f);
-            using var pen = new Pen(border);
-            g.DrawPath(pen, path);
-        }
+        if (!border.IsEmpty) DrawEdge(g, body, radius, border);
+        if (HighContrast && enabled && pressed) DrawEdge(g, RectangleF.Inflate(body, -1, -1), radius - 1, kind == ButtonKind.Primary ? OnAccent : border);
         TextRenderer.DrawText(g, text, font, body, fore,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
-        if (focusRing)
+        if (focusRing) DrawFocusRing(g, body, radius, pad);
+    }
+
+    public static int FocusRingWidth(int pad) => Math.Clamp((int)Math.Round(pad * 2 / 3f, MidpointRounding.AwayFromZero), 1, Math.Max(1, pad - 1));
+
+    public static int FocusInnerWidth(int pad) => Math.Max(1, Math.Min((int)Math.Round(pad / 3f, MidpointRounding.AwayFromZero), pad - FocusRingWidth(pad)));
+
+    public static void DrawFocusRing(Graphics g, RectangleF body, float radius, int pad, bool ellipse = false, Color? ring = null)
+    {
+        var outer = FocusRingWidth(pad);
+        var inner = FocusInnerWidth(pad);
+        var state = g.Save();
+        Crisp(g);
+        Stroke(ring ?? Focus, outer, pad - outer / 2f);
+        Stroke(Surface, inner, pad - outer - inner / 2f);
+        g.Restore(state);
+
+        void Stroke(Color color, int width, float offset)
         {
-            // A whole-pixel ring filling the outer edge of the focus padding: the pen runs width/2 in from the
-            // control's edge, so both edges of the ring land on whole pixels.
-            var ring = FocusRingWidth(pad);
-            var inset = pad - ring / 2f;
-            using var path = Round(new RectangleF(body.X - inset, body.Y - inset, body.Width + inset * 2, body.Height + inset * 2), radius + inset);
-            using var pen = new Pen(Focus, ring);
+            if (offset < width / 2f - 0.01f) return;
+            var r = RectangleF.Inflate(body, offset, offset);
+            using var path = ellipse ? EllipsePath(r) : Round(r, Math.Max(0.5f, radius + offset));
+            using var pen = new Pen(color, width);
             g.DrawPath(pen, path);
         }
     }
 
-    // The focus ring for a focus padding of pad: 2 px at 96 DPI (pad 3), whole pixels at any scale,
-    // and always leaving a gap of at least 1 px to the control.
-    public static int FocusRingWidth(int pad) => Math.Clamp((int)Math.Round(pad * 2 / 3f, MidpointRounding.AwayFromZero), 1, Math.Max(1, pad - 1));
+    [DllImport("user32.dll")]
+    static extern IntPtr WindowFromDC(IntPtr hdc);
+
+    // TextBoxControl breaks a path or name too long for one line instead of cutting it.
+    const TextFormatFlags TipFlags = TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix;
 
     public static ToolTip DarkToolTip()
     {
-        var tip = new ToolTip { OwnerDraw = true, InitialDelay = 500, ReshowDelay = 100 };
+        var tip = new ToolTip { OwnerDraw = true, InitialDelay = 500, ReshowDelay = 100, AutoPopDelay = short.MaxValue };
+        var rounded = IntPtr.Zero;
+        static int Scaled(Control? c, int v) => c is null ? v : Px(c, v);
         tip.Popup += (_, e) =>
         {
-            var text = tip.GetToolTip(e.AssociatedControl);
-            var t = TextRenderer.MeasureText(text, Caption, new Size(480, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
-            e.ToolTipSize = new Size(t.Width + 16, t.Height + 10);
+            var c = e.AssociatedControl;
+            var text = tip.GetToolTip(c);
+            var max = Scaled(c, 320) - Scaled(c, 8) * 2;
+            var t = TextRenderer.MeasureText(text, Caption, new Size(max, int.MaxValue), TipFlags);
+            e.ToolTipSize = new Size(Math.Min(t.Width, max) + Scaled(c, 8) * 2, t.Height + Scaled(c, 6) * 2);
         };
         tip.Draw += (_, e) =>
         {
-            using (var brush = new SolidBrush(Raised)) e.Graphics.FillRectangle(brush, e.Bounds);
-            using (var pen = new Pen(BorderStrong)) e.Graphics.DrawRectangle(pen, e.Bounds.X, e.Bounds.Y, e.Bounds.Width - 1, e.Bounds.Height - 1);
-            TextRenderer.DrawText(e.Graphics, e.ToolTipText, Caption, Rectangle.Inflate(e.Bounds, -8, -5), Text,
-                TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            var g = e.Graphics;
+            var c = e.AssociatedControl;
+            IntPtr hwnd;
+            var hdc = g.GetHdc();
+            try { hwnd = WindowFromDC(hdc); }
+            finally { g.ReleaseHdc(hdc); }
+            if (hwnd != IntPtr.Zero && hwnd != rounded && RoundCorners(hwnd, DWMWCP_ROUNDSMALL))
+            {
+                BorderColor(hwnd, BorderStrong);
+                rounded = hwnd;
+            }
+            using (var brush = new SolidBrush(Raised)) g.FillRectangle(brush, e.Bounds);
+            if (rounded != hwnd || hwnd == IntPtr.Zero)
+                using (var pen = new Pen(BorderStrong)) g.DrawRectangle(pen, e.Bounds.X, e.Bounds.Y, e.Bounds.Width - 1, e.Bounds.Height - 1);
+            var pad = new Rectangle(e.Bounds.X + Scaled(c, 8), e.Bounds.Y + Scaled(c, 6), e.Bounds.Width - Scaled(c, 8) * 2, e.Bounds.Height - Scaled(c, 6) * 2);
+            TextRenderer.DrawText(g, e.ToolTipText, Caption, pad, Text, TipFlags);
         };
         return tip;
     }
@@ -249,6 +412,7 @@ sealed class ThemedButton : Button
 
     protected override void OnMouseEnter(EventArgs e) { _hot = true; Invalidate(); base.OnMouseEnter(e); }
     protected override void OnMouseLeave(EventArgs e) { _hot = false; _pressed = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseMove(MouseEventArgs e) { if (Theme.DragPress(this, e, ref _hot, ref _pressed)) Invalidate(); base.OnMouseMove(e); }
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
@@ -279,7 +443,7 @@ sealed class ThemedButton : Button
     }
 
     protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
-    protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+    protected override void OnLostFocus(EventArgs e) { _pressed = false; Invalidate(); base.OnLostFocus(e); }
 }
 
 sealed class CueTextBox : TextBox
@@ -317,13 +481,17 @@ sealed class CueTextBox : TextBox
     }
 
     // The cue is drawn over the empty box after it paints, and after it prints into a bitmap
-    // (WM_PRINTCLIENT), so a captured window shows it too.
+    // (WM_PRINTCLIENT), so a captured window shows it too. A disabled box's own text is drawn over the same way, because
+    // Windows paints it in a grey too dark to read here.
     protected override void WndProc(ref Message m)
     {
         base.WndProc(ref m);
-        if (m.Msg is not (WM_PAINT or WM_PRINTCLIENT) || TextLength > 0 || Cue.Length == 0) return;
+        if (m.Msg is not (WM_PAINT or WM_PRINTCLIENT)) return;
+        var over = TextLength == 0 ? Cue : Enabled ? "" : Text;
+        if (over.Length == 0) return;
         using var g = m.Msg == WM_PRINTCLIENT ? Graphics.FromHdc(m.WParam) : Graphics.FromHwnd(Handle);
-        TextRenderer.DrawText(g, Cue, Font, ClientRectangle, Theme.TextSubtle, BackColor,
+        if (TextLength > 0) g.Clear(BackColor);
+        TextRenderer.DrawText(g, over, Font, ClientRectangle, Enabled ? Theme.TextSubtle : Theme.TextDisabled, BackColor,
             TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 }
@@ -350,7 +518,28 @@ sealed class ThemedInput : Control
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public Action<int>? Step { get; set; }
 
-    int ArrowsWidth => Step is null ? 0 : Theme.Px(this, 18);
+    int ArrowsWidth => Step is null ? 0 : Theme.Px(this, Theme.SpinWidth);
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public bool Clearable { get; init; }
+
+    internal Rectangle ClearBounds
+    {
+        get
+        {
+            if (!Clearable || Box.TextLength == 0) return Rectangle.Empty;
+            var side = Theme.Px(this, Theme.S5);
+            return new Rectangle(Width - Theme.Px(this, Theme.S1) - side, (Height - side) / 2, side, side);
+        }
+    }
+
+    bool _clearHot;
+    bool _clearHeld;
+
+    bool _hot;
+    int _spinHot;
+    int _spinHeld;
+    readonly System.Windows.Forms.Timer _repeat = new();
 
     public ThemedInput(string accessibleName, string cue = "")
     {
@@ -361,32 +550,105 @@ sealed class ThemedInput : Control
         Box.AccessibleName = accessibleName;
         Box.GotFocus += (_, _) => Invalidate();
         Box.LostFocus += (_, _) => Invalidate();
+        Box.MouseEnter += (_, _) => TrackHot();
+        Box.MouseLeave += (_, _) => TrackHot();
+        Box.TextChanged += (_, _) => { if (Clearable) Invalidate(); };
         Box.KeyDown += (_, e) =>
         {
             if (Step is null || e.KeyCode is not (Keys.Up or Keys.Down)) return;
             Step(e.KeyCode == Keys.Up ? 1 : -1);
             e.Handled = e.SuppressKeyPress = true;
         };
+        _repeat.Tick += (_, _) =>
+        {
+            _repeat.Interval = 50;
+            if (_spinHeld != 0 && SpinAt(PointToClient(Cursor.Position)) == _spinHeld) Step?.Invoke(_spinHeld);
+        };
         Controls.Add(Box);
         TabStop = false;
         AutoSize = true;
     }
 
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _repeat.Dispose();
+        base.Dispose(disposing);
+    }
+
     public override Size GetPreferredSize(Size proposedSize) =>
-        new((FixedWidth > 0 ? Theme.Px(this, FixedWidth) : Math.Max(proposedSize.Width, Theme.Px(this, 120))) + ArrowsWidth, Box.PreferredHeight + Theme.Px(this, 14));
+        new((FixedWidth > 0 ? Theme.Px(this, FixedWidth) : Math.Max(proposedSize.Width, Theme.Px(this, 120))) + ArrowsWidth,
+            Math.Max(Theme.Px(this, Theme.InputHeight), Box.PreferredHeight + Theme.Px(this, 8)));
 
     protected override void OnLayout(LayoutEventArgs levent)
     {
         base.OnLayout(levent);
         var x = Theme.Px(this, 10);
-        Box.SetBounds(x, (Height - Box.Height) / 2, Math.Max(1, Width - x * 2 - ArrowsWidth), Box.Height);
+        Box.SetBounds(x, (Height - Box.Height) / 2, Math.Max(1, Width - x * 2 - ArrowsWidth - (Clearable ? Theme.Px(this, Theme.S5) : 0)), Box.Height);
     }
+
+    protected override bool ProcessDialogKey(Keys keyData)
+    {
+        if (keyData != Keys.Escape || !Clearable || Box.TextLength == 0) return base.ProcessDialogKey(keyData);
+        Box.Clear();
+        return true;
+    }
+
+    int SpinAt(Point p) => Step is null || p.X < Width - ArrowsWidth || p.X >= Width || p.Y < 0 || p.Y >= Height ? 0 : p.Y < Height / 2 ? 1 : -1;
+
+    void TrackHot()
+    {
+        var p = PointToClient(Cursor.Position);
+        var hot = ClientRectangle.Contains(p);
+        var spin = SpinAt(p);
+        var clear = ClearBounds.Contains(p);
+        if (hot == _hot && spin == _spinHot && clear == _clearHot) return;
+        _hot = hot;
+        _clearHot = clear;
+        _spinHot = spin;
+        Invalidate();
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { TrackHot(); base.OnMouseEnter(e); }
+    protected override void OnMouseMove(MouseEventArgs e) { TrackHot(); base.OnMouseMove(e); }
+    protected override void OnMouseLeave(EventArgs e) { TrackHot(); base.OnMouseLeave(e); }
 
     protected override void OnMouseDown(MouseEventArgs e)
     {
-        if (Step is not null && e.Button == MouseButtons.Left && e.X >= Width - ArrowsWidth) Step(e.Y < Height / 2 ? 1 : -1);
+        var spin = e.Button == MouseButtons.Left ? SpinAt(e.Location) : 0;
+        if (spin != 0)
+        {
+            _spinHeld = spin;
+            Invalidate();
+            Step?.Invoke(spin);
+            _repeat.Interval = 400;
+            _repeat.Start();
+        }
+        if (e.Button == MouseButtons.Left && ClearBounds.Contains(e.Location))
+        {
+            _clearHeld = true;
+            Invalidate();
+        }
         Box.Focus();
         base.OnMouseDown(e);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        var clear = _clearHeld && ClearBounds.Contains(e.Location);
+        EndHold();
+        if (clear) Box.Clear();
+        base.OnMouseUp(e);
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e) { EndHold(); base.OnMouseCaptureChanged(e); }
+
+    void EndHold()
+    {
+        _repeat.Stop();
+        if (_spinHeld == 0 && !_clearHeld) return;
+        _spinHeld = 0;
+        _clearHeld = false;
+        Invalidate();
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -398,32 +660,57 @@ sealed class ThemedInput : Control
         using (var path = Theme.Round(new RectangleF(0, 0, Width, Height), r))
         using (var brush = new SolidBrush(Theme.SurfaceAlt))
             g.FillPath(brush, path);
+        if (Step is not null) PaintSpin(g);
+        if (!ClearBounds.IsEmpty) PaintClear(g, r);
         if (Box.Focused)
         {
             var ring = Theme.Px(this, 2);
             using var path = Theme.Round(new RectangleF(ring / 2f, ring / 2f, Width - ring, Height - ring), r - ring / 2f);
-            using var pen = new Pen(Theme.Focus, ring);
+            using var pen = new Pen(_invalid ? Theme.Danger : Theme.Focus, ring);
             g.DrawPath(pen, path);
         }
         else
         {
             using var path = Theme.Round(new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), r - 0.5f);
-            using var pen = new Pen(_invalid ? Theme.Danger : Theme.BorderStrong);
+            using var pen = new Pen(!Enabled ? Theme.Border : _invalid ? Theme.Danger : _hot ? Theme.TextSubtle : Theme.BorderStrong);
             g.DrawPath(pen, path);
         }
-        if (Step is not null) PaintArrows(g);
     }
 
-    void PaintArrows(Graphics g)
+    void PaintClear(Graphics g, int radius)
     {
-        var w = Theme.Px(this, 4);
-        var h = Theme.Px(this, 3);
-        var cx = Width - ArrowsWidth / 2f - Theme.Px(this, 2);
-        var gap = Theme.Px(this, 2);
-        var mid = Height / 2f;
-        using var brush = new SolidBrush(Theme.TextMuted);
-        g.FillPolygon(brush, new[] { new PointF(cx - w, mid - gap), new PointF(cx + w, mid - gap), new PointF(cx, mid - gap - h * 1.4f) });
-        g.FillPolygon(brush, new[] { new PointF(cx - w, mid + gap), new PointF(cx + w, mid + gap), new PointF(cx, mid + gap + h * 1.4f) });
+        var at = ClearBounds;
+        if (_clearHot)
+        {
+            using (var path = Theme.Round(at, radius))
+            using (var brush = new SolidBrush(_clearHeld ? Theme.Highlight : Theme.Raised))
+                g.FillPath(brush, path);
+            if (Theme.HighContrast) Theme.DrawEdge(g, at, radius, Theme.Focus);
+        }
+        Theme.DrawGlyph(g, Theme.GlyphClose, Theme.Px(this, 10), _clearHot ? Theme.Text : Theme.TextSubtle, at);
+    }
+
+    void PaintSpin(Graphics g)
+    {
+        var inset = Theme.Px(this, 2);
+        var left = Width - ArrowsWidth;
+        var mid = Height / 2;
+        var radius = Theme.Px(this, Theme.ControlRadius);
+        var glyph = Theme.Px(this, 10);
+        foreach (var dir in new[] { 1, -1 })
+        {
+            var half = dir == 1
+                ? new Rectangle(left, inset, ArrowsWidth - inset, mid - inset)
+                : new Rectangle(left, mid, ArrowsWidth - inset, Height - mid - inset);
+            var fill = _spinHeld == dir ? Theme.Highlight : _spinHot == dir && _spinHeld == 0 ? Theme.Raised : Color.Empty;
+            if (!fill.IsEmpty && half.Width > 0 && half.Height > 0)
+            {
+                using var path = Theme.Round(half, Math.Min(radius, half.Height / 2f));
+                using var brush = new SolidBrush(fill);
+                g.FillPath(brush, path);
+            }
+            Theme.DrawGlyph(g, dir == 1 ? Theme.GlyphChevronUp : Theme.GlyphChevronDown, glyph, Enabled ? Theme.TextMuted : Theme.TextDisabled, half);
+        }
     }
 }
 
@@ -431,11 +718,26 @@ sealed class FramePanel : Panel
 {
     readonly Control _watched;
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct RECT { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")]
+    static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
+
+    const int LVM_GETHEADER = 0x101F;
+
+    int HeaderBottom() => _watched.IsHandleCreated && SendMessage(_watched.Handle, LVM_GETHEADER, 0, 0) is var header && header != 0 && GetClientRect(header, out var r)
+        ? _watched.Top + r.Bottom : 0;
+
     public FramePanel(Control watched)
     {
         _watched = watched;
         SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
         BackColor = Theme.SurfaceAlt;
+        // AutoScale scales it with the window.
         Padding = new Padding(2);
         watched.GotFocus += (_, _) => Invalidate();
         watched.LostFocus += (_, _) => Invalidate();
@@ -456,6 +758,8 @@ sealed class FramePanel : Panel
         }
         else
         {
+            if (_watched is ListView { HeaderStyle: not ColumnHeaderStyle.None } && _watched.Visible)
+                using (var header = new SolidBrush(Theme.Surface)) g.FillRectangle(header, 0, 0, Width, HeaderBottom());
             using var pen = new Pen(Theme.BorderStrong);
             g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
         }
@@ -479,8 +783,10 @@ sealed class EmptyState : Control
             AutoSize = true,
             ForeColor = Theme.TextMuted,
             BackColor = back,
+            LiveSetting = System.Windows.Forms.Automation.AutomationLiveSetting.Polite,
             Font = Theme.Body,
             TextAlign = ContentAlignment.MiddleCenter,
+            UseMnemonic = false,
         };
         Controls.Add(_text);
         if (actionText is not null)
@@ -565,7 +871,7 @@ class ThemedWindow : Form
     {
         base.OnLoad(e);
         if (StartPosition != FormStartPosition.CenterScreen) return;
-        var area = Screen.FromPoint(Cursor.Position).WorkingArea;
+        var area = Screen.FromHandle(Handle).WorkingArea;
         if (Width > area.Width || Height > area.Height)
             Size = new Size(Math.Min(Width, area.Width), Math.Min(Height, area.Height));
         Location = new Point(area.Left + (area.Width - Width) / 2, area.Top + (area.Height - Height) / 2);
@@ -592,21 +898,24 @@ class ThemedWindow : Form
         t.Controls.Add(c, 0, t.RowCount - 1);
     }
 
-    // A window's header is its heading alone; a dialog's heading has its message under it, 4 below.
-    protected static Label Heading(string text, int bottom = Theme.S1) => new()
+    protected static void AddTitleRow(TableLayoutPanel root, string text)
     {
-        Text = text,
-        Font = Theme.Title,
-        ForeColor = Theme.Text,
-        AutoSize = true,
+        root.Padding = root.Padding with { Top = Theme.S4 - Theme.FocusPad };
+        var title = Heading(text);
+        title.Anchor = AnchorStyles.Left;
+        title.Margin = new Padding(Theme.FocusPad, Theme.FocusPad, Theme.FocusPad, Theme.S3);
+        AddRow(root, title);
+        root.RowStyles[^1] = new RowStyle(SizeType.Absolute, Theme.FocusPad + Theme.RowHeight + Theme.S3);
+    }
+
+    // A window's header is its heading alone; a dialog's heading has its message under it, 4 below.
+    protected static Label Heading(string text, int bottom = Theme.S1) => new ThemedLabel(text, Theme.Title, Theme.Text)
+    {
         Margin = new Padding(Theme.FocusPad, 0, Theme.FocusPad, bottom),
     };
 
-    protected static Label Line(string text, Color color, int bottom) => new()
+    protected static Label Line(string text, Color color, int bottom) => new ThemedLabel(text, Theme.Body, color)
     {
-        Text = text,
-        ForeColor = color,
-        AutoSize = true,
         Dock = DockStyle.Fill,
         Margin = new Padding(Theme.FocusPad, 0, Theme.FocusPad, bottom),
     };
@@ -647,18 +956,18 @@ sealed class ThemedMenu : ContextMenuStrip
         Font = Theme.Body;
         BackColor = Theme.Surface;
         ForeColor = Theme.Text;
+        Padding = new Padding(0, Theme.S1, 0, Theme.S1);
     }
 
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        DwmRounded = Theme.RoundCorners(Handle, Theme.DWMWCP_ROUNDSMALL);
+        DwmRounded = Theme.RoundCorners(Handle, Theme.DWMWCP_ROUND);
         if (DwmRounded) Theme.BorderColor(Handle, Theme.Border);
     }
 
-    public void FitItemHeights() => FitItemHeights(Items, Theme.Px(this, 28));
+    public void FitItemHeights() => FitItemHeights(Items, Theme.Px(this, Theme.MenuItemHeight));
 
-    // Items at least 28 px tall, in submenus too.
     static void FitItemHeights(ToolStripItemCollection items, int target)
     {
         foreach (ToolStripItem item in items)
@@ -691,12 +1000,13 @@ sealed class ThemedDropDown : ToolStripDropDownMenu
         Font = Theme.Body;
         BackColor = Theme.Surface;
         ForeColor = Theme.Text;
+        Padding = new Padding(0, Theme.S1, 0, Theme.S1);
     }
 
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        DwmRounded = Theme.RoundCorners(Handle, Theme.DWMWCP_ROUNDSMALL);
+        DwmRounded = Theme.RoundCorners(Handle, Theme.DWMWCP_ROUND);
         if (DwmRounded) Theme.BorderColor(Handle, Theme.Border);
     }
 }
@@ -729,72 +1039,52 @@ sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
 {
     public DarkMenuRenderer() : base(new DarkMenuColors()) => RoundedEdges = false;
 
-    // Where each checked item's check box is, from OnRenderItemCheck, which runs just before its text.
-    readonly Dictionary<ToolStripItem, Rectangle> _checkBoxes = new();
-    static readonly Dictionary<(Font, int, TextFormatFlags), float> InkCentres = new();
-
+    // Text is centred in the item, and drawn here because the base class paints disabled text in the system grey.
     protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
     {
-        e.TextColor = !e.Item.Enabled ? Theme.TextSubtle : e.Item is DangerMenuItem ? Theme.Danger : Theme.Text;
-        base.OnRenderItemText(e);
-        if (!_checkBoxes.Remove(e.Item, out var box)) return;
-        var r = e.TextRectangle;
-        DrawCheck(e.Graphics, box, r.Top + InkCentre(e.TextFont ?? e.Item.Font, r.Height, e.TextFormat), e.Item.Enabled);
+        // The key at the right edge comes through here too.
+        var color = !e.Item.Enabled ? Theme.TextDisabled : e.Text != e.Item.Text ? Theme.TextMuted : e.Item is DangerMenuItem ? Theme.Danger : Theme.Text;
+        TextRenderer.DrawText(e.Graphics, e.Text, e.TextFont ?? e.Item.Font, new Rectangle(e.TextRectangle.X, 0, e.TextRectangle.Width, e.Item.Height), color,
+            e.TextFormat & ~(TextFormatFlags.Bottom | TextFormatFlags.HidePrefix) | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
     }
 
-    // The check is drawn with the text, centred on the text's ink (cap top to descender): the line
-    // box's centre sits about 2 px lower, because the font's internal leading is above the letters.
-    protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e) => _checkBoxes[e.Item] = e.ImageRectangle;
-
-    static void DrawCheck(Graphics g, Rectangle r, float centreY, bool enabled)
-    {
-        var state = g.Save();
-        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-        var s = Math.Min(r.Width, r.Height) * 0.6f;
-        var x = r.X + (r.Width - s) / 2f;
-        var y = centreY - s / 2f;
-        using (var pen = new Pen(enabled ? Theme.Text : Theme.TextSubtle, Math.Max(1.6f, s / 7f)) { StartCap = System.Drawing.Drawing2D.LineCap.Round, EndCap = System.Drawing.Drawing2D.LineCap.Round, LineJoin = System.Drawing.Drawing2D.LineJoin.Round })
-            g.DrawLines(pen, new[] { new PointF(x, y + s * 0.55f), new PointF(x + s * 0.38f, y + s * 0.9f), new PointF(x + s, y + s * 0.12f) });
-        g.Restore(state);
-    }
-
-    // The middle of "Ap"'s ink (cap top to descender) drawn the way the item's text is, in a box of
-    // the text's height: measured once per font, height and format.
-    static float InkCentre(Font font, int height, TextFormatFlags flags)
-    {
-        var key = (font, height, flags);
-        if (InkCentres.TryGetValue(key, out var y)) return y;
-        y = height / 2f;
-        if (height > 0)
-        {
-            using var bmp = new Bitmap(Math.Max(8, TextRenderer.MeasureText("Ap", font).Width + 8), height);
-            using (var g = Graphics.FromImage(bmp))
-            {
-                g.Clear(Color.Black);
-                TextRenderer.DrawText(g, "Ap", font, new Rectangle(0, 0, bmp.Width, height), Color.White, Color.Black, flags & ~TextFormatFlags.HorizontalCenter & ~TextFormatFlags.Right);
-            }
-            int top = int.MaxValue, bottom = int.MinValue;
-            for (var py = 0; py < bmp.Height; py++)
-                for (var px = 0; px < bmp.Width; px++)
-                    if (bmp.GetPixel(px, py).R >= 150) { top = Math.Min(top, py); bottom = Math.Max(bottom, py); }
-            if (top <= bottom) y = (top + bottom + 1) / 2f;
-        }
-        InkCentres[key] = y;
-        return y;
-    }
+    protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e) =>
+        Theme.DrawGlyph(e.Graphics, Theme.GlyphCheck, (int)Math.Round(12 * Scale(e.Item)), e.Item.Enabled ? Theme.Text : Theme.TextDisabled,
+            new Rectangle(e.ImageRectangle.X, 0, e.ImageRectangle.Width, e.Item.Height));
 
     protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
     {
-        e.ArrowColor = e.Item?.Enabled == false ? Theme.TextSubtle : Theme.TextMuted;
-        base.OnRenderArrow(e);
+        if (e.Item is null) return;
+        Theme.DrawGlyph(e.Graphics, Theme.GlyphChevronRight, (int)Math.Round(10 * Scale(e.Item)), e.Item.Enabled ? Theme.TextMuted : Theme.TextDisabled, e.ArrowRectangle);
+    }
+
+    static float Scale(ToolStripItem item) => (item.Owner?.DeviceDpi ?? 96) / 96f;
+
+    protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+    {
+        if (e.Item.IsOnDropDown is false) { base.OnRenderMenuItemBackground(e); return; }
+        if (!e.Item.Enabled || !(e.Item.Selected || e.Item.Pressed)) return;
+        var s = Scale(e.Item);
+        var inset = (int)Math.Round(4 * s);
+        var r = new Rectangle(inset, 0, e.Item.Width - inset * 2, e.Item.Height);
+        if (r.Width <= 0 || r.Height <= 0) return;
+        var g = e.Graphics;
+        var state = g.Save();
+        Theme.Crisp(g);
+        using (var path = Theme.Round(r, (float)Math.Round(Theme.ControlRadius * s)))
+        using (var brush = new SolidBrush(Theme.Raised))
+            g.FillPath(brush, path);
+        if (Theme.HighContrast) Theme.DrawEdge(g, r, (float)Math.Round(Theme.ControlRadius * s), Theme.Focus);
+        g.Restore(state);
     }
 
     protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
     {
         var r = e.Item.ContentRectangle;
         var y = r.Top + r.Height / 2;
+        var inset = (int)Math.Round(4 * Scale(e.Item));
         using var pen = new Pen(Theme.Border);
-        e.Graphics.DrawLine(pen, r.Left + 4, y, r.Right - 4, y);
+        e.Graphics.DrawLine(pen, r.Left + inset, y, r.Right - inset, y);
     }
 
     protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
@@ -804,13 +1094,12 @@ sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
     }
 }
 
-// Checkbox and radio in the app's colors: off is an input-style box with a strong edge, on is accent with a
-// white mark, disabled an outline with subtle text. Keys work as in the native controls.
 static class ChoicePaint
 {
     public const int Box = 16;
     public const int TextGap = 8;
-    public const int Height = 30;
+    public const int Height = 32;
+    public const int Dot = 6;
 
     public static Size Preferred(Control c, string text)
     {
@@ -819,42 +1108,42 @@ static class ChoicePaint
         return new Size(pad + Theme.Px(c, Box) + Theme.Px(c, TextGap) + t.Width + pad, Theme.Px(c, Height));
     }
 
-    public static void Paint(Graphics g, Control c, bool round, bool on, bool hot, bool focus)
+    public static void Paint(Graphics g, Control c, bool round, bool on, bool hot, bool pressed, bool focus)
     {
         g.Clear(c.Parent?.BackColor ?? Theme.Surface);
         Theme.Crisp(g);
         var pad = Theme.Px(c, Theme.FocusPad);
         var size = Theme.Px(c, Box);
-        var box = new RectangleF(pad, (c.Height - size) / 2, size, size);
-        var radius = Theme.Px(c, 4);
-        GraphicsPath Shape(RectangleF r) => round ? Ellipse(r) : Theme.Round(r, radius);
+        var box = new Rectangle(pad, (c.Height - size) / 2, size, size);
+        var radius = Theme.Px(c, Theme.ControlRadius);
+        GraphicsPath Shape(RectangleF r) => round ? Theme.EllipsePath(r) : Theme.Round(r, radius);
 
-        Color fill, edge = Color.Empty, mark = Color.White, fore = Theme.Text;
+        Color fill, edge = Color.Empty, mark = Theme.OnAccent, fore = Theme.Text;
         if (!c.Enabled)
         {
             fill = c.Parent?.BackColor ?? Theme.Surface;
             edge = Theme.Border;
-            mark = Theme.TextSubtle;
-            fore = Theme.TextSubtle;
+            mark = Theme.TextDisabled;
+            fore = Theme.TextDisabled;
         }
-        else if (on) fill = hot ? Theme.AccentHover : Theme.Accent;
+        else if (on)
+        {
+            fill = pressed ? Theme.AccentPressed : hot ? Theme.AccentHover : Theme.Accent;
+            if (hot && !pressed) edge = Theme.HighContrast ? Theme.OnAccent : Theme.Link;
+        }
         else
         {
-            fill = hot ? Theme.Raised : Theme.SurfaceAlt;
-            edge = Theme.BorderStrong;
+            fill = pressed ? Theme.Highlight : hot ? Theme.Raised : Theme.SurfaceAlt;
+            edge = Theme.HighContrast && (hot || pressed) ? Theme.Focus : Theme.BorderStrong;
         }
         using (var path = Shape(box))
         using (var brush = new SolidBrush(fill))
             g.FillPath(brush, path);
-        if (!edge.IsEmpty)
-        {
-            using var path = Shape(new RectangleF(box.X + 0.5f, box.Y + 0.5f, box.Width - 1, box.Height - 1));
-            using var pen = new Pen(edge);
-            g.DrawPath(pen, path);
-        }
+        if (!edge.IsEmpty) Theme.DrawEdge(g, box, radius, edge, round);
+        if (Theme.HighContrast && pressed && c.Enabled) Theme.DrawEdge(g, RectangleF.Inflate(box, -1, -1), radius - 1, on ? Theme.OnAccent : Theme.Focus, round);
         if (on && round)
         {
-            var d = size * 0.4f;
+            var d = Math.Min(size, Theme.Px(c, Dot));
             using var brush = new SolidBrush(mark);
             g.FillEllipse(brush, box.X + (size - d) / 2, box.Y + (size - d) / 2, d, d);
         }
@@ -868,32 +1157,17 @@ static class ChoicePaint
                 new PointF(box.X + size * 0.77f, box.Y + size * 0.32f),
             });
         }
-        if (focus)
-        {
-            // Whole-pixel ring with a 1 px gap to the box, inside the focus padding at any scale.
-            var width = Theme.FocusRingWidth(pad);
-            var offset = pad - width / 2f;
-            var ring = RectangleF.Inflate(box, offset, offset);
-            using var path = round ? Ellipse(ring) : Theme.Round(ring, radius + offset);
-            using var pen = new Pen(Theme.Focus, width);
-            g.DrawPath(pen, path);
-        }
-        var x = (int)box.Right + Theme.Px(c, TextGap);
+        if (focus) Theme.DrawFocusRing(g, box, radius, pad, round);
+        var x = box.Right + Theme.Px(c, TextGap);
         TextRenderer.DrawText(g, c.Text, c.Font, new Rectangle(x, 0, Math.Max(0, c.Width - x), c.Height), fore,
             TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
-    }
-
-    static GraphicsPath Ellipse(RectangleF r)
-    {
-        var p = new GraphicsPath();
-        p.AddEllipse(r);
-        return p;
     }
 }
 
 sealed class ThemedCheck : CheckBox
 {
     bool _hot;
+    bool _pressed;
 
     // The focus ring shows from the start on the control a window opens with, not only after a key.
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
@@ -911,18 +1185,27 @@ sealed class ThemedCheck : CheckBox
 
     public override Size GetPreferredSize(Size proposedSize) => ChoicePaint.Preferred(this, Text);
 
-    protected override void OnPaint(PaintEventArgs e) => ChoicePaint.Paint(e.Graphics, this, false, Checked, _hot, Focused && (ShowFocusCues || AlwaysShowFocusWhenFocused));
+    protected override void OnPaint(PaintEventArgs e) => ChoicePaint.Paint(e.Graphics, this, false, Checked, _hot, _pressed, Focused && (ShowFocusCues || AlwaysShowFocusWhenFocused));
 
     protected override void OnMouseEnter(EventArgs e) { _hot = true; Invalidate(); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { _hot = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hot = false; _pressed = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseMove(MouseEventArgs e) { if (Theme.DragPress(this, e, ref _hot, ref _pressed)) Invalidate(); base.OnMouseMove(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _pressed = true; Invalidate(); } base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { _pressed = false; Invalidate(); base.OnMouseUp(e); }
+    protected override void OnKeyDown(KeyEventArgs e) { if (e.KeyCode == Keys.Space) { _pressed = true; Invalidate(); } base.OnKeyDown(e); }
+    protected override void OnKeyUp(KeyEventArgs e) { if (e.KeyCode == Keys.Space) { _pressed = false; Invalidate(); } base.OnKeyUp(e); }
     protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
-    protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
-    protected override void OnEnabledChanged(EventArgs e) { _hot = false; Invalidate(); base.OnEnabledChanged(e); }
+    protected override void OnLostFocus(EventArgs e) { _pressed = false; Invalidate(); base.OnLostFocus(e); }
+    protected override void OnEnabledChanged(EventArgs e) { _hot = false; _pressed = false; Invalidate(); base.OnEnabledChanged(e); }
 }
 
 sealed class ThemedRadio : RadioButton
 {
     bool _hot;
+    bool _pressed;
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    public bool AlwaysShowFocusWhenFocused { get; set; }
 
     public ThemedRadio(string text)
     {
@@ -936,12 +1219,18 @@ sealed class ThemedRadio : RadioButton
 
     public override Size GetPreferredSize(Size proposedSize) => ChoicePaint.Preferred(this, Text);
 
-    protected override void OnPaint(PaintEventArgs e) => ChoicePaint.Paint(e.Graphics, this, true, Checked, _hot, Focused && ShowFocusCues);
+    protected override void OnPaint(PaintEventArgs e) => ChoicePaint.Paint(e.Graphics, this, true, Checked, _hot, _pressed, Focused && (ShowFocusCues || AlwaysShowFocusWhenFocused));
 
     protected override void OnMouseEnter(EventArgs e) { _hot = true; Invalidate(); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { _hot = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hot = false; _pressed = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseMove(MouseEventArgs e) { if (Theme.DragPress(this, e, ref _hot, ref _pressed)) Invalidate(); base.OnMouseMove(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _pressed = true; Invalidate(); } base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { _pressed = false; Invalidate(); base.OnMouseUp(e); }
+    protected override void OnKeyDown(KeyEventArgs e) { if (e.KeyCode == Keys.Space) { _pressed = true; Invalidate(); } base.OnKeyDown(e); }
+    protected override void OnKeyUp(KeyEventArgs e) { if (e.KeyCode == Keys.Space) { _pressed = false; Invalidate(); } base.OnKeyUp(e); }
     protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
-    protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+    protected override void OnLostFocus(EventArgs e) { _pressed = false; Invalidate(); base.OnLostFocus(e); }
+    protected override void OnEnabledChanged(EventArgs e) { _hot = false; _pressed = false; Invalidate(); base.OnEnabledChanged(e); }
     protected override void OnCheckedChanged(EventArgs e) { Invalidate(); base.OnCheckedChanged(e); }
 }
 
@@ -952,6 +1241,8 @@ sealed class Hairline : Control
         SetStyle(ControlStyles.Selectable, false);
         TabStop = false;
         BackColor = Theme.Border;
+        AccessibleRole = AccessibleRole.Separator;
+        AccessibleName = "";
         Height = 1;
     }
 

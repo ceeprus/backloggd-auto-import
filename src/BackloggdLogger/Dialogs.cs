@@ -16,6 +16,7 @@ sealed class WindowPicker : ThemedWindow
     readonly HashSet<string> _already;
     readonly Action<(string Title, string ExePath)> _track;
     readonly List<Entry> _all = new();
+    readonly List<Entry> _skipped = new();
     readonly PickerList _list = new()
     {
         Dock = DockStyle.Fill,
@@ -27,11 +28,15 @@ sealed class WindowPicker : ThemedWindow
         Font = Theme.Body,
         AccessibleName = "Open windows",
     };
-    readonly ThemedInput _filter = new("Filter by window or exe name", "Filter by window or exe name");
-    readonly EmptyState _empty = new(Theme.SurfaceAlt, "Refresh") { Dock = DockStyle.Fill, Visible = false };
+    readonly ThemedInput _filter = new("Filter by window or exe name", "Filter by window or exe name") { Clearable = true };
+    readonly EmptyState _empty = new(Theme.SurfaceAlt) { Dock = DockStyle.Fill, Visible = false };
     readonly ThemedButton _ok = new("Track game", ButtonKind.Primary) { Enabled = false };
     readonly GameIcons _icons = new();
+    readonly ListScrollBar _scroll;
+    readonly ListTip _tip;
     int _hot = -1;
+
+    internal static Func<IEnumerable<(string Title, string ExePath)>> OpenWindows = ReadOpenWindows;
 
     public WindowPicker(IEnumerable<string> trackedPaths, Action<(string Title, string ExePath)> track)
     {
@@ -42,12 +47,14 @@ sealed class WindowPicker : ThemedWindow
         MinimumSize = SizeFromClientSize(new Size(520, 460));
 
         var root = Stack();
-        AddRow(root, Heading("Track a running game", Theme.S3));
+        AddTitleRow(root, "Track a running game");
         _filter.Dock = DockStyle.Fill;
         _filter.Margin = Inset(Theme.S2);
         AddRow(root, _filter);
 
         var frame = new FramePanel(_list) { Dock = DockStyle.Fill, Margin = Inset() };
+        _scroll = new ListScrollBar(_list);
+        frame.Controls.Add(_scroll);
         frame.Controls.Add(_list);
         frame.Controls.Add(_empty);
         AddRow(root, frame, fill: true);
@@ -55,27 +62,57 @@ sealed class WindowPicker : ThemedWindow
         var cancel = new ThemedButton("Cancel", ButtonKind.Secondary);
         cancel.Click += (_, _) => Close();
         _ok.Click += (_, _) => Accept();
-        AddRow(root, Footer(_ok, cancel));
+        var refresh = new ThemedButton("Refresh", ButtonKind.Secondary);
+        refresh.Click += (_, _) => Scan();
+        var left = new FlowLayoutPanel { WrapContents = false, BackColor = Theme.Surface, Margin = new Padding(0) };
+        left.Controls.Add(refresh);
+        var right = Footer(_ok, cancel);
+        right.Margin = new Padding(0);
+        right.Dock = DockStyle.None;
+        AddRow(root, new ActionBar(left, right) { Dock = DockStyle.Fill, Margin = new Padding(0, Theme.S3 - Theme.FocusPad, 0, 0) });
         Controls.Add(root);
         AcceptButton = _ok;
         CancelButton = cancel;
         ActiveControl = _filter.Box;
 
-        _list.ItemHeight = Px(44);
-        _list.HandleCreated += (_, _) => _list.ItemHeight = Px(44);
+        _list.ItemHeight = Px(Theme.PickerRowHeight);
+        _list.HandleCreated += (_, _) => _list.ItemHeight = Px(Theme.PickerRowHeight);
         _list.DrawItem += DrawEntry;
         _list.MouseDoubleClick += (_, e) => { if (_list.IndexFromPoint(e.Location) >= 0) Accept(); };
-        _list.MouseWheel += (_, _) => BeginInvoke(() => SetHot(HotFromCursor()));
+        _list.Repainted += () => { if (_hot >= 0) SetHot(HotFromCursor()); };
         _list.SelectedIndexChanged += (_, _) => _ok.Enabled = _list.SelectedItem is Entry;
-        _list.MouseMove += (_, e) => SetHot(_list.IndexFromPoint(e.Location));
-        _list.MouseLeave += (_, _) => SetHot(-1);
+        _list.MouseMove += (_, e) =>
+        {
+            var i = _list.IndexFromPoint(e.Location);
+            SetHot(i);
+            _tip!.Set(TipFor(i));
+        };
+        _list.MouseLeave += (_, _) => { SetHot(-1); _tip!.Set(null); };
+        _tip = new ListTip(_list, _filter.Box, () => _list.SelectedIndex is >= 0 and var i && _list.GetItemRectangle(i) is var row
+            ? (TipFor(i), new Point(TextX(row), row.Bottom)) : default);
         _list.HandleCreated += (_, _) => Theme.DarkControl(_list.Handle);
         _filter.Box.TextChanged += (_, _) => ApplyFilter();
         _filter.Box.KeyDown += OnFilterKey;
-        _empty.Action!.Click += (_, _) => Scan();
 
         Scan();
         EndBuild();
+    }
+
+    bool _activated;
+
+    protected override void OnActivated(EventArgs e)
+    {
+        base.OnActivated(e);
+        if (_activated) Scan();
+        _activated = true;
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Handled || e.KeyData != Keys.F5) return;
+        Scan();
+        e.Handled = true;
     }
 
     void OnFilterKey(object? sender, KeyEventArgs e)
@@ -87,10 +124,10 @@ sealed class WindowPicker : ThemedWindow
         e.SuppressKeyPress = true;
     }
 
-    void Scan()
+    static IEnumerable<(string Title, string ExePath)> ReadOpenWindows()
     {
         var self = Environment.ProcessId;
-        _all.Clear();
+        var windows = new List<(string, string)>();
         foreach (var p in Process.GetProcesses())
         {
             using (p)
@@ -100,41 +137,56 @@ sealed class WindowPicker : ThemedWindow
                     if (p.Id == self || p.MainWindowHandle == IntPtr.Zero) continue;
                     var title = p.MainWindowTitle;
                     if (string.IsNullOrWhiteSpace(title)) continue;
-                    var path = ProcessPaths.Get(p.Id);
-                    if (path is not null && !_already.Contains(path)) _all.Add(new Entry(title, path));
+                    if (ProcessPaths.Get(p.Id) is { } path) windows.Add((title, path));
                 }
                 catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
             }
         }
+        return windows;
+    }
+
+    void Scan()
+    {
+        _all.Clear();
+        _skipped.Clear();
+        foreach (var (title, path) in OpenWindows()) (_already.Contains(path) ? _skipped : _all).Add(new Entry(title, path));
         _all.Sort((a, b) => StringComparer.CurrentCultureIgnoreCase.Compare(a.Title, b.Title));
+        var top = _list.TopIndex;
         ApplyFilter();
+        if (_list.Items.Count > 0) _list.TopIndex = Math.Min(top, _list.Items.Count - 1);
     }
 
     void ApplyFilter()
     {
         var keep = _list.SelectedItem as Entry;
         var f = _filter.Box.Text.Trim();
-        var shown = f.Length == 0
-            ? _all
-            : _all.Where(e => e.Title.Contains(f, StringComparison.OrdinalIgnoreCase) || e.ExeName.Contains(f, StringComparison.OrdinalIgnoreCase)).ToList();
+        bool Matches(Entry e) => e.Title.Contains(f, StringComparison.OrdinalIgnoreCase) || e.ExeName.Contains(f, StringComparison.OrdinalIgnoreCase);
+        var shown = f.Length == 0 ? _all : _all.Where(Matches).ToList();
         _list.BeginUpdate();
         try
         {
             _list.Items.Clear();
             _list.Items.AddRange(shown.ToArray<object>());
             if (keep is not null && shown.Contains(keep)) _list.SelectedItem = keep;
+            else if (f.Length > 0 && shown.Count > 0) _list.SelectedIndex = 0;
         }
         finally { _list.EndUpdate(); }
         _hot = -1;
+        _tip.Set(null);
         var empty = shown.Count == 0;
-        _empty.Message = _all.Count == 0 ? "No windows found. Start the game, then press Refresh." : NoMatch(f);
+        _empty.Message = f.Length > 0 && _skipped.FirstOrDefault(Matches) is { } tracked ? AlreadyTracked(tracked.Title)
+            : _all.Count == 0 ? "No windows found. Start the game, then press Refresh."
+            : NoMatch(f);
+        if (empty && ActiveControl == _list) ActiveControl = _filter.Box;
         _empty.Visible = empty;
         _list.Visible = !empty;
         _ok.Enabled = _list.SelectedItem is Entry;
+        _scroll.Sync();
     }
 
-    // Two sentences on two lines, so the second never leaves "Refresh." alone on a line.
-    internal static string NoMatch(string filter) => $"Nothing matches \"{filter}\".\nChange the filter, or start the game and press Refresh.";
+    internal static string NoMatch(string filter) => $"Nothing matches \"{filter}\".\nGames you already track aren't listed.";
+
+    internal static string AlreadyTracked(string title) => $"{title} is already tracked.";
 
     int HotFromCursor()
     {
@@ -151,12 +203,10 @@ sealed class WindowPicker : ThemedWindow
         if (index >= 0 && index < _list.Items.Count) _list.Invalidate(_list.GetItemRectangle(index));
     }
 
-    const int IconSize = 20;
-
     // The icon sits at the row's left, centred in the 44 px row; the text starts 12 px after it.
     internal Rectangle IconRect(Rectangle row)
     {
-        var s = Px(IconSize);
+        var s = Px(Theme.IconSize);
         return new Rectangle(row.X + Px(Theme.S3), row.Y + (row.Height - s) / 2, s, s);
     }
 
@@ -164,8 +214,22 @@ sealed class WindowPicker : ThemedWindow
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        _tip.Dispose();
         _icons.Dispose();
         base.OnFormClosed(e);
+    }
+
+    const TextFormatFlags LineFlags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+
+    int TextWidth(Rectangle row) => row.Right - Px(Theme.S2) - TextX(row);
+
+    internal string? TipFor(int index)
+    {
+        if (index < 0 || index >= _list.Items.Count || _list.Items[index] is not Entry entry) return null;
+        var w = TextWidth(_list.GetItemRectangle(index));
+        var cut = TextRenderer.MeasureText(entry.Title, Theme.Body, Size.Empty, LineFlags).Width > w
+            || TextRenderer.MeasureText(entry.ExeName, Theme.Caption, Size.Empty, LineFlags).Width > w;
+        return cut ? entry.Title + Environment.NewLine + entry.ExePath : null;
     }
 
     void DrawEntry(object? sender, DrawItemEventArgs e)
@@ -175,18 +239,18 @@ sealed class WindowPicker : ThemedWindow
         var b = e.Bounds;
         var selected = (e.State & DrawItemState.Selected) != 0;
         var raised = selected || e.Index == _hot;
-        using (var brush = new SolidBrush(selected ? Theme.Highlight : raised ? Theme.Raised : Theme.SurfaceAlt)) g.FillRectangle(brush, b);
-        if (selected)
-            using (var brush = new SolidBrush(Theme.Accent)) g.FillRectangle(brush, b.X, b.Y, Px(2), b.Height);
+        Theme.PaintRowFill(g, b, b, selected, raised);
+        if (selected) Theme.PaintSelectionPill(g, b, DeviceDpi / 96f);
 
-        _icons.Draw(g, IconRect(b), _icons.ForExe(entry.ExePath), entry.Title, Px(4));
+        var icon = IconRect(b);
+        _icons.Draw(g, icon, _icons.ForExe(entry.ExePath, icon.Width), entry.Title, Px(Theme.ControlRadius));
         var x = TextX(b);
-        var w = b.Right - Px(Theme.S2) - x;
-        var titleH = TextRenderer.MeasureText(g, "Ag", Theme.Body, Size.Empty, TextFormatFlags.NoPadding).Height;
-        var exeH = TextRenderer.MeasureText(g, "Ag", Theme.Caption, Size.Empty, TextFormatFlags.NoPadding).Height;
+        var w = TextWidth(b);
+        var titleH = TextRenderer.MeasureText(g, "Ag", Theme.Body, Size.Empty, LineFlags).Height;
+        var exeH = TextRenderer.MeasureText(g, "Ag", Theme.Caption, Size.Empty, LineFlags).Height;
         var gap = Px(2);
         var y = b.Y + (b.Height - titleH - gap - exeH) / 2;
-        const TextFormatFlags flags = TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+        const TextFormatFlags flags = LineFlags | TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.EndEllipsis;
         TextRenderer.DrawText(g, entry.Title, Theme.Body, new Rectangle(x, y, w, titleH), Theme.Text, flags);
         TextRenderer.DrawText(g, entry.ExeName, Theme.Caption, new Rectangle(x, y + titleH + gap, w, exeH), raised ? Theme.TextMuted : Theme.TextSubtle, flags);
     }
@@ -197,6 +261,41 @@ sealed class WindowPicker : ThemedWindow
         _track((e.Title, e.ExePath));
         Close();
     }
+}
+
+sealed class ListTip : IDisposable
+{
+    readonly ToolTip _tip = Theme.DarkToolTip();
+    readonly Control _list;
+
+    internal string? Text { get; private set; }
+
+    public ListTip(Control list, Control? filter, Func<(string? Text, Point At)> selected)
+    {
+        _list = list;
+        foreach (var c in new[] { list, filter }.OfType<Control>())
+        {
+            c.KeyUp += (_, e) =>
+            {
+                if (e.KeyCode is not (Keys.Up or Keys.Down) && (c != list || e.KeyCode is not (Keys.PageUp or Keys.PageDown or Keys.Home or Keys.End))) return;
+                Set(null);
+                var (text, at) = selected();
+                Set(text, at);
+            };
+            c.LostFocus += (_, _) => Set(null);
+        }
+    }
+
+    public void Set(string? text, Point? at = null)
+    {
+        if (text == Text) return;
+        Text = text;
+        _tip.Hide(_list);
+        if (text is not null && at is { } p) _tip.Show(text, _list, p);
+        else _tip.SetToolTip(_list, text ?? "");
+    }
+
+    public void Dispose() => _tip.Dispose();
 }
 
 // The picker's list: the system list box with its rows painted off screen first, so scrolling
@@ -230,6 +329,16 @@ sealed class PickerList : ListBox
         var rows = Rows(lines, page);
         TopIndex = Math.Clamp(TopIndex - notches * rows, 0, Math.Max(0, Items.Count - page));
     }
+
+    const int WM_PAINT = 0x000F;
+
+    public event Action? Repainted;
+
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        if (m.Msg == WM_PAINT) Repainted?.Invoke();
+    }
 }
 
 sealed class GameList : ListView
@@ -260,13 +369,14 @@ sealed class GameList : ListView
         Font = Theme.Body;
         Dock = DockStyle.Fill;
         AccessibleName = "Tracked games";
+        _hook = new HeaderHook(this);
     }
 
     IntPtr Header => IsHandleCreated ? SendMessage(Handle, LVM_GETHEADER, IntPtr.Zero, IntPtr.Zero) : IntPtr.Zero;
 
     // Raised after every repaint, which follows anything that moves the rows (scroll, wheel, keys,
     // resize), so the themed scrollbar can follow.
-    public event Action? Scrolled;
+    public event Action? Repainted;
 
     const int WM_PAINT = 0x000F;
     const int WM_CONTEXTMENU = 0x007B;
@@ -302,7 +412,7 @@ sealed class GameList : ListView
         if (m.Msg != WM_PAINT) return;
         // Whatever changed the widths or the client area without telling the list is put right here.
         if (_specs is not null && !_fitting && IsHandleCreated && Columns.Count > 0 && ColumnsWidth() != ClientSize.Width) FitColumns();
-        Scrolled?.Invoke();
+        Repainted?.Invoke();
     }
 
     const int HDM_GETITEMRECT = 0x1200 + 7;
@@ -340,7 +450,95 @@ sealed class GameList : ListView
         Theme.DarkControl(h, "DarkMode_ItemsView");
         // The widths are worked out from the window, so the dividers can't be dragged.
         SetWindowLong(h, GWL_STYLE, GetWindowLong(h, GWL_STYLE) | HDS_NOSIZING);
+        _hook.ReleaseHandle();
+        _hook.AssignHandle(h);
         FitColumns();
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        _hook.ReleaseHandle();
+        _headerHot = _headerPressed = -1;
+        base.OnHandleDestroyed(e);
+    }
+
+    int _headerHot = -1;
+    int _headerPressed = -1;
+    readonly HeaderHook _hook;
+
+    public int HeaderHot => HeaderStyle == ColumnHeaderStyle.Clickable ? _headerHot : -1;
+
+    public int HeaderPressed => HeaderStyle == ColumnHeaderStyle.Clickable && _headerPressed == _headerHot ? _headerPressed : -1;
+
+    int HeaderColumnAt(Point p)
+    {
+        for (var i = 0; i < Columns.Count; i++)
+            if (HeaderItemBounds(i).Contains(p)) return i;
+        return -1;
+    }
+
+    void SetHeaderState(int hot, int pressed)
+    {
+        if (hot == _headerHot && pressed == _headerPressed) return;
+        _headerHot = hot;
+        _headerPressed = pressed;
+        RepaintHeader();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct TRACKMOUSEEVENT
+    {
+        public int cbSize;
+        public uint dwFlags;
+        public IntPtr hwndTrack;
+        public uint dwHoverTime;
+    }
+
+    [DllImport("user32.dll")]
+    static extern bool TrackMouseEvent(ref TRACKMOUSEEVENT e);
+
+    sealed class HeaderHook : NativeWindow
+    {
+        const int WM_MOUSEMOVE = 0x0200;
+        const int WM_LBUTTONDOWN = 0x0201;
+        const int WM_LBUTTONUP = 0x0202;
+        const int WM_MOUSELEAVE = 0x02A3;
+        const int WM_CAPTURECHANGED = 0x0215;
+        const uint TME_LEAVE = 0x2;
+
+        readonly GameList _list;
+
+        public HeaderHook(GameList list) => _list = list;
+
+        static Point At(IntPtr lp) => new((short)(lp.ToInt64() & 0xFFFF), (short)((lp.ToInt64() >> 16) & 0xFFFF));
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_LBUTTONDOWN)
+            {
+                var hit = _list.HeaderColumnAt(At(m.LParam));
+                _list.SetHeaderState(hit, hit);
+            }
+            base.WndProc(ref m);
+            switch (m.Msg)
+            {
+                case WM_MOUSEMOVE:
+                    if (_list._headerHot < 0)
+                    {
+                        var t = new TRACKMOUSEEVENT { cbSize = Marshal.SizeOf<TRACKMOUSEEVENT>(), dwFlags = TME_LEAVE, hwndTrack = m.HWnd };
+                        TrackMouseEvent(ref t);
+                    }
+                    _list.SetHeaderState(_list.HeaderColumnAt(At(m.LParam)), _list._headerPressed);
+                    break;
+                case WM_LBUTTONUP:
+                case WM_CAPTURECHANGED:
+                    _list.SetHeaderState(_list._headerHot, -1);
+                    break;
+                case WM_MOUSELEAVE:
+                    _list.SetHeaderState(-1, _list._headerPressed);
+                    break;
+            }
+        }
     }
 
     // Column widths
@@ -498,6 +696,12 @@ sealed class GameList : ListView
     [DllImport("user32.dll")]
     static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
 
+    public int RowUnderPointer()
+    {
+        var p = PointToClient(Cursor.Position);
+        return ClientRectangle.Contains(p) ? HitTest(p).Item?.Index ?? -1 : -1;
+    }
+
     public void RepaintHeader()
     {
         var h = Header;
@@ -517,6 +721,8 @@ sealed class ListScrollBar : Control
     const int SB_PAGEDOWN = 3;
     const int LVM_SCROLL = 0x1014;
     const int GWL_STYLE = -16;
+    const int RepeatDelay = 400;
+    const int RepeatInterval = 50;
     const int WS_VSCROLL = 0x00200000;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -540,26 +746,63 @@ sealed class ListScrollBar : Control
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
     static extern int GetWindowLong(IntPtr hWnd, int index);
 
-    readonly GameList _list;
+    readonly Control _list;
+    readonly Func<int> _header;
+    readonly Action<int> _scrollRows;
+    readonly System.Windows.Forms.Timer _repeat = new();
     SCROLLINFO _info;
     bool _hot;
     bool _dragging;
     int _dragOffset;
+    int _paging;
 
     public ListScrollBar(GameList list)
+        : this(list, () => list.HeaderBottom, rows => SendMessage(list.Handle, LVM_SCROLL, IntPtr.Zero, (IntPtr)(rows * list.Items[0].Bounds.Height)), "Tracked games scrollbar")
+    {
+        list.Repainted += Sync;
+    }
+
+    public ListScrollBar(PickerList list)
+        : this(list, () => 0, rows => list.TopIndex = Math.Max(0, list.TopIndex + rows), "Open windows scrollbar")
+    {
+        list.Repainted += Sync;
+    }
+
+    ListScrollBar(Control list, Func<int> header, Action<int> scrollRows, string name)
     {
         _list = list;
+        _header = header;
+        _scrollRows = scrollRows;
         SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
         SetStyle(ControlStyles.Selectable, false);
         TabStop = false;
         Visible = false;
         BackColor = Theme.SurfaceAlt;
         AccessibleRole = AccessibleRole.ScrollBar;
-        AccessibleName = "Tracked games scrollbar";
-        list.Scrolled += Sync;
+        AccessibleName = name;
         list.SizeChanged += (_, _) => Sync();
         list.LocationChanged += (_, _) => Sync();
         list.VisibleChanged += (_, _) => Sync();
+        _repeat.Tick += (_, _) =>
+        {
+            _repeat.Interval = RepeatInterval;
+            PageTowards(PointToClient(Cursor.Position).Y);
+        };
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _repeat.Dispose();
+        base.Dispose(disposing);
+    }
+
+    string Percent => MaxPos == 0 ? "0%" : $"{Math.Round(100.0 * (_info.nPos - _info.nMin) / MaxPos)}%";
+
+    protected override AccessibleObject CreateAccessibilityInstance() => new Accessible(this);
+
+    sealed class Accessible(ListScrollBar bar) : ControlAccessibleObject(bar)
+    {
+        public override string? Value => bar.Percent;
     }
 
     public void Sync()
@@ -587,7 +830,7 @@ sealed class ListScrollBar : Control
         Invalidate();
     }
 
-    int TrackTop => _list.HeaderBottom + Theme.Px(this, 2);
+    int TrackTop => _header() + Theme.Px(this, 2);
 
     int TrackBottom => Height - Theme.Px(this, 2);
 
@@ -615,7 +858,7 @@ sealed class ListScrollBar : Control
     {
         var g = e.Graphics;
         g.Clear(Theme.SurfaceAlt);
-        var header = _list.HeaderBottom;
+        var header = _header();
         if (header > 0)
         {
             using (var brush = new SolidBrush(Theme.Surface)) g.FillRectangle(brush, 0, 0, Width, header);
@@ -633,8 +876,17 @@ sealed class ListScrollBar : Control
     {
         pos = Math.Clamp(pos, _info.nMin, _info.nMin + MaxPos);
         var rows = pos - _info.nPos;
-        if (rows == 0 || _list.Items.Count == 0) return;
-        SendMessage(_list.Handle, LVM_SCROLL, IntPtr.Zero, (IntPtr)(rows * _list.Items[0].Bounds.Height));
+        if (rows == 0 || MaxPos == 0) return;
+        _scrollRows(rows);
+        Sync();
+    }
+
+    void PageTowards(int y)
+    {
+        var thumb = Thumb();
+        if (_paging == 0 || thumb.IsEmpty) return;
+        if (_paging < 0 ? y >= thumb.Top : y < thumb.Bottom) return;
+        SendMessage(_list.Handle, WM_VSCROLL, (IntPtr)(_paging < 0 ? SB_PAGEUP : SB_PAGEDOWN), IntPtr.Zero);
         Sync();
     }
 
@@ -650,9 +902,28 @@ sealed class ListScrollBar : Control
         }
         else
         {
-            SendMessage(_list.Handle, WM_VSCROLL, (IntPtr)(e.Y < Thumb().Top ? SB_PAGEUP : SB_PAGEDOWN), IntPtr.Zero);
-            Sync();
+            _paging = e.Y < Thumb().Top ? -1 : 1;
+            PageTowards(e.Y);
+            _repeat.Interval = RepeatDelay;
+            _repeat.Start();
         }
+    }
+
+    void EndPaging()
+    {
+        _repeat.Stop();
+        _paging = 0;
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        EndPaging();
+        if (_dragging && !Capture)
+        {
+            _dragging = false;
+            Invalidate();
+        }
+        base.OnMouseCaptureChanged(e);
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -669,6 +940,7 @@ sealed class ListScrollBar : Control
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
+        EndPaging();
         if (!_dragging) return;
         _dragging = false;
         Invalidate();
@@ -697,13 +969,14 @@ sealed class TrackedGamesForm : ThemedWindow
     internal const string TreatAsEmulator = "Treat as emulator";
     internal const string TreatAsOneGame = "Treat as one game";
     internal const string ShowEmulatorsText = "Show emulators";
+    internal const string TrackText = "Track a running game...";
+    internal const string NeverAskText = "Never ask again";
+    internal const string AskAgainText = "Ask again";
     internal const string FilterText = "Filter by name, Backloggd title or source";
 
     internal static string FilterNoMatch(string filter) => $"Nothing matches \"{filter}\".\nChange or clear the filter.";
 
-    // Fixed widths at 96 DPI; Name and Source share what is left.
-    const int IconWidth = 32;
-    const int IconSize = 20;
+    internal static string OnlyHiddenEmulator(string filter) => $"Only a hidden emulator matches \"{filter}\".\nTurn on Show emulators to see it.";
 
     readonly AppState _state;
     readonly Action _save;
@@ -714,25 +987,27 @@ sealed class TrackedGamesForm : ThemedWindow
     readonly ListScrollBar _scroll;
     readonly ActionBar _bar;
     readonly FramePanel _frame;
-    readonly EmptyState _empty = new(Theme.SurfaceAlt, "Track a running game...") { Dock = DockStyle.Fill, Visible = false };
+    readonly EmptyState _empty = new(Theme.SurfaceAlt, TrackText) { Dock = DockStyle.Fill, Visible = false };
+    readonly ThemedButton _track = new(TrackText, ButtonKind.Secondary);
     readonly ThemedCheck _showEmulators = new(ShowEmulatorsText);
-    readonly ThemedInput _filter = new(FilterText, FilterText);
+    readonly ThemedInput _filter = new(FilterText, FilterText) { Clearable = true };
 
-    // The selected game while the filter hides it, so clearing the filter selects it again.
     string? _hiddenSelection;
     readonly List<ThemedButton> _actions = new();
 
     // Actions that make sense only for a game: an emulator row has no Backloggd page or status.
     readonly List<ThemedButton> _gameActions = new();
     readonly ThemedButton _emulatorToggle;
+    readonly ThemedButton _reset;
+    readonly ThemedButton _never;
     readonly ImageList _rows;
     readonly GameIcons _icons = new();
-    readonly ToolTip _tip = Theme.DarkToolTip();
+    readonly ListTip _tip;
     readonly ThemedMenu _headerMenu = new();
     readonly ThemedMenu _rowMenu = new();
+    readonly List<(ToolStripMenuItem Item, Func<bool> On)> _viewItems = new();
     readonly List<TrackedColumn> _columns = new();
     int _hot = -1;
-    string? _tipText;
 
     public TrackedGamesForm(AppState state, Action save, Action trackRunningGame, Action<GameRecord> findMatch, Action<GameRecord> openLog, Action<string>? forget = null)
     {
@@ -747,25 +1022,25 @@ sealed class TrackedGamesForm : ThemedWindow
         MinimumSize = SizeFromClientSize(new Size(640, 400));
 
         var root = Stack();
-        root.ColumnCount = 2;
+        root.ColumnCount = 3;
         root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        // The heading and Show emulators share one row, both centred on it, with the same margin
-        // under them.
-        var heading = Heading("Tracked games", Theme.S3);
-        heading.Anchor = AnchorStyles.Left;
-        AddRow(root, heading);
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        AddTitleRow(root, "Tracked games");
+        _track.Anchor = AnchorStyles.Right;
+        _track.Margin = new Padding(Theme.S3, 0, 0, Theme.S3 - Theme.FocusPad);
+        root.Controls.Add(_track, 1, 0);
         _showEmulators.Anchor = AnchorStyles.Right;
-        _showEmulators.Margin = new Padding(Theme.S3, 0, 0, Theme.S3);
+        _showEmulators.Margin = new Padding(Theme.S4 - Theme.FocusPad * 2, Theme.FocusPad, 0, Theme.S3);
         _showEmulators.Checked = View.ShowEmulators;
-        root.Controls.Add(_showEmulators, 1, 0);
+        root.Controls.Add(_showEmulators, 2, 0);
         _filter.Dock = DockStyle.Fill;
         _filter.Margin = Inset(Theme.S2);
         AddRow(root, _filter);
-        root.SetColumnSpan(_filter, 2);
+        root.SetColumnSpan(_filter, 3);
 
         _rows = new ImageList { ImageSize = RowImage() };
         _list.SmallImageList = _rows;
-        BuildColumns();
+        ResetRowsAndColumns();
 
         _frame = new FramePanel(_list) { Dock = DockStyle.Fill, Margin = Inset() };
         _list.Dock = DockStyle.Top;
@@ -775,7 +1050,7 @@ sealed class TrackedGamesForm : ThemedWindow
         _frame.Controls.Add(_empty);
         _frame.Layout += (_, _) => FitList();
         AddRow(root, _frame, fill: true);
-        root.SetColumnSpan(_frame, 2);
+        root.SetColumnSpan(_frame, 3);
 
         var left = new FlowLayoutPanel
         {
@@ -786,23 +1061,23 @@ sealed class TrackedGamesForm : ThemedWindow
         left.Controls.Add(GameAction(ActionButton("Open log", ButtonKind.Secondary, OpenLog)));
         left.Controls.Add(ActionButton("Rename...", ButtonKind.Secondary, Rename));
         left.Controls.Add(GameAction(ActionButton("Find on Backloggd...", ButtonKind.Secondary, FindOnBackloggd)));
-        left.Controls.Add(GameAction(ActionButton("Reset status", ButtonKind.Secondary, ResetStatus)));
-        left.Controls.Add(GameAction(ActionButton("Never ask again", ButtonKind.Secondary, NeverAsk)));
+        _reset = ActionButton("Reset status", ButtonKind.Secondary, ResetStatus);
+        left.Controls.Add(_reset);
+        _never = GameAction(ActionButton(NeverAskText, ButtonKind.Secondary, ToggleNever, NeverAskText, AskAgainText));
+        left.Controls.Add(_never);
         _emulatorToggle = ActionButton(TreatAsEmulator, ButtonKind.Secondary, ToggleEmulator, TreatAsOneGame);
         left.Controls.Add(_emulatorToggle);
-        foreach (Control c in left.Controls) c.Margin = new Padding(0, 0, Theme.S2 - Theme.FocusPad * 2, 0);
         var remove = ActionButton("Remove", ButtonKind.Danger, Remove);
 
         _bar = new ActionBar(left, remove) { Dock = DockStyle.Fill, Margin = new Padding(0, Theme.S3 - Theme.FocusPad, 0, 0) };
         AddRow(root, _bar);
-        root.SetColumnSpan(_bar, 2);
+        root.SetColumnSpan(_bar, 3);
         Controls.Add(root);
-        ActiveControl = _list;
-        // Reading order: the header's check, then the list, then the actions.
-        _showEmulators.TabIndex = 0;
-        _filter.TabIndex = 1;
-        _frame.TabIndex = 2;
-        _bar.TabIndex = 3;
+        _track.TabIndex = 0;
+        _showEmulators.TabIndex = 1;
+        _filter.TabIndex = 2;
+        _frame.TabIndex = 3;
+        _bar.TabIndex = 4;
 
         BuildHeaderMenu();
         BuildRowMenu();
@@ -814,23 +1089,23 @@ sealed class TrackedGamesForm : ThemedWindow
         _list.DrawItem += (_, e) => e.DrawDefault = false;
         _list.DrawSubItem += DrawCell;
         _list.ColumnClick += OnColumnClick;
-        _list.SelectedIndexChanged += (_, _) => UpdateActions();
+        _list.SelectedIndexChanged += (_, _) => { _hiddenSelection = null; UpdateActions(); };
         _list.MouseMove += OnListMouseMove;
-        _list.MouseWheel += (_, _) => BeginInvoke(() =>
-        {
-            var p = _list.PointToClient(Cursor.Position);
-            SetHot(_list.ClientRectangle.Contains(p) ? _list.HitTest(p).Item?.Index ?? -1 : -1);
-        });
-        _list.MouseLeave += (_, _) => { SetHot(-1); SetTip(null); };
-        _list.DoubleClick += (_, _) => Rename();
+        _list.Repainted += () => { if (_hot >= 0) SetHot(_list.RowUnderPointer()); };
+        _list.MouseLeave += (_, _) => { SetHot(-1); _tip!.Set(null); };
+        _tip = new ListTip(_list, _filter.Box, SelectedTip);
+        _list.DoubleClick += (_, _) => OpenOrRename();
         _list.SetColumnSpecs(ColumnSpecs);
         // A new ImageSize recreates the list's image list, which sets the row height again.
         _list.DpiChangedAfterParent += (_, _) => { _rows.ImageSize = RowImage(); MeasureColumns(); };
         _list.HeaderMenu += p => _headerMenu.Show(p);
         _list.RowMenu += ShowRowMenu;
+        _track.Click += (_, _) => trackRunningGame();
         _empty.Action!.Click += (_, _) => trackRunningGame();
+        _empty.Action.AlwaysShowFocusWhenFocused = true;
 
         Refill();
+        if (_list.Items.Count > 0) { _list.Items[0].Selected = true; _list.Items[0].Focused = true; }
         EndBuild();
     }
 
@@ -862,7 +1137,7 @@ sealed class TrackedGamesForm : ThemedWindow
 
     TrackedColumn ColumnAt(int index) => index >= 0 && index < _columns.Count ? _columns[index] : TrackedColumn.Name;
 
-    void BuildColumns()
+    void ResetRowsAndColumns()
     {
         var view = View;
         _columns.Clear();
@@ -921,6 +1196,22 @@ sealed class TrackedGamesForm : ThemedWindow
         if (Selected is { IsEmulator: false } g) _openLog(g);
     }
 
+    void OpenOrRename()
+    {
+        if (Selected is { IsEmulator: true }) Rename();
+        else OpenLog();
+    }
+
+    static bool CanReset(GameRecord g) => !g.IsEmulator && (g.Status != GameStatus.Unknown || g.PendingStart is not null || g.Asked);
+
+    static string NeverText(GameRecord? g) => g is { IsEmulator: false, Status: GameStatus.Never } ? AskAgainText : NeverAskText;
+
+    void ToggleNever()
+    {
+        if (Selected is { Status: GameStatus.Never }) ResetStatus();
+        else NeverAsk();
+    }
+
     void ResetStatus() => Run(g => { g.Status = GameStatus.Unknown; g.PendingStart = null; g.Asked = false; }, games: true);
 
     void NeverAsk() => Run(g => Actions.Apply(g, PromptAnswer.Never, DateOnly.FromDateTime(DateTime.Today), DateOnly.FromDateTime(DateTime.Today)), games: true);
@@ -940,11 +1231,25 @@ sealed class TrackedGamesForm : ThemedWindow
     void Remove()
     {
         if (Selected is not { } g) return;
-        if (!ConfirmDialog.Ask(this, "Remove game", $"Remove {g.DisplayName}?", "The app forgets this game. Your Backloggd log is not touched.", "Remove")) return;
+        if (!ConfirmDialog.Ask(this, "Remove game", $"Remove {g.DisplayName}?", RemoveMessage(g), "Remove")) return;
         _state.Games.Remove(g.Id);
         _forget?.Invoke(g.Id);
         _state.PruneMissed(DateTime.Now);
         _save();
+        Refill(reveal: true);
+        if (_list.Visible) ActiveControl = _list;
+    }
+
+    internal static string RemoveMessage(GameRecord g) =>
+        "Its play time in this app is deleted, including time not added to Backloggd yet. Your Backloggd log is not touched."
+        + (g.ExePath is null ? " The game comes back if you play it again." : "");
+
+    public void Reveal(string id)
+    {
+        if (!_state.Games.TryGetValue(id, out var g)) return;
+        _filter.Box.Clear();
+        if (g.IsEmulator) SetShowEmulators(true);
+        _hiddenSelection = id;
         Refill(reveal: true);
         ActiveControl = _list;
     }
@@ -959,8 +1264,10 @@ sealed class TrackedGamesForm : ThemedWindow
 
     void SetColumnShown(TrackedColumn c, bool shown)
     {
+        var selected = Selected?.Id ?? _hiddenSelection;
         SetView(shown ? View.Show(c) : View.Hide(c));
-        BuildColumns();
+        ResetRowsAndColumns();
+        _hiddenSelection = selected;
         Refill(reveal: true);
         _list.RepaintHeader();
     }
@@ -978,7 +1285,13 @@ sealed class TrackedGamesForm : ThemedWindow
         base.OnKeyDown(e);
         if (e.Handled) return;
         if (_list.Focused && (e.KeyCode == Keys.Apps || (e.KeyCode == Keys.F10 && e.Shift))) ShowRowMenu(null);
-        else if (e.KeyCode == Keys.F2 || (e.KeyCode == Keys.Enter && _list.Focused)) Rename();
+        else if (e.KeyCode == Keys.F2) Rename();
+        else if (e.KeyCode == Keys.Enter && _list.Focused) OpenOrRename();
+        else if (e.KeyData == (Keys.Control | Keys.F) && _filter.Visible)
+        {
+            _filter.Box.Focus();
+            _filter.Box.SelectAll();
+        }
         else if (e.KeyCode == Keys.Delete && _list.Focused) Remove();
         else return;
         e.Handled = true;
@@ -1012,51 +1325,53 @@ sealed class TrackedGamesForm : ThemedWindow
 
     internal ThemedMenu RowMenu => _rowMenu;
 
-    void BuildHeaderMenu()
+    IEnumerable<ToolStripMenuItem> ColumnItems()
     {
         foreach (var c in Enum.GetValues<TrackedColumn>())
         {
             var item = new ToolStripMenuItem(Title(c)) { Tag = c, Enabled = c != TrackedColumn.Name };
             item.Click += (_, _) => SetColumnShown(c, !View.Shows(c));
-            _headerMenu.Items.Add(item);
+            _viewItems.Add((item, () => View.Shows(c)));
+            yield return item;
         }
-        _headerMenu.Items.Add(new ToolStripSeparator());
+    }
+
+    ToolStripMenuItem SortBy()
+    {
         var sortBy = ThemedMenu.Submenu("Sort by");
+        void Add(string text, Action sort, Func<bool> on)
+        {
+            var item = new ToolStripMenuItem(text);
+            item.Click += (_, _) => sort();
+            _viewItems.Add((item, on));
+            sortBy.DropDownItems.Add(item);
+        }
         foreach (var c in Enum.GetValues<TrackedColumn>().Where(TrackedListView.CanSort))
-        {
-            var item = new ToolStripMenuItem(Title(c)) { Tag = c };
-            item.Click += (_, _) => SetSort(c, View.SortDescending);
-            sortBy.DropDownItems.Add(item);
-        }
+            Add(Title(c), () => SetSort(c, c == View.SortColumn ? View.SortDescending : StartsDescending(c)), () => c == View.SortColumn);
         sortBy.DropDownItems.Add(new ToolStripSeparator());
-        foreach (var (text, descending) in new[] { ("Ascending", false), ("Descending", true) })
-        {
-            var item = new ToolStripMenuItem(text) { Tag = descending };
-            item.Click += (_, _) => SetSort(View.SortColumn, descending);
-            sortBy.DropDownItems.Add(item);
-        }
-        _headerMenu.Items.Add(sortBy);
+        Add("Ascending", () => SetSort(View.SortColumn, false), () => !View.SortDescending);
+        Add("Descending", () => SetSort(View.SortColumn, true), () => View.SortDescending);
+        return sortBy;
+    }
+
+    void BuildHeaderMenu()
+    {
+        _headerMenu.Items.AddRange(ColumnItems().ToArray());
+        _headerMenu.Items.Add(new ToolStripSeparator());
+        _headerMenu.Items.Add(SortBy());
         _headerMenu.Items.Add(new ToolStripSeparator());
         var emulators = new ToolStripMenuItem(ShowEmulatorsText);
         emulators.Click += (_, _) => SetShowEmulators(!View.ShowEmulators);
+        _viewItems.Add((emulators, () => View.ShowEmulators));
         _headerMenu.Items.Add(emulators);
         _headerMenu.FitItemHeights();
-        _headerMenu.Opening += (_, _) => SyncHeaderMenu();
-        SyncHeaderMenu();
+        _headerMenu.Opening += (_, _) => SyncViewItems();
+        SyncViewItems();
     }
 
-    void SyncHeaderMenu()
+    void SyncViewItems()
     {
-        var view = View;
-        foreach (ToolStripItem item in _headerMenu.Items)
-        {
-            if (item is not ToolStripMenuItem m) continue;
-            if (m.Tag is TrackedColumn c) m.Checked = view.Shows(c);
-            else if (m.Text == ShowEmulatorsText) m.Checked = view.ShowEmulators;
-            else if (m.HasDropDownItems)
-                foreach (var sub in m.DropDownItems.OfType<ToolStripMenuItem>())
-                    sub.Checked = sub.Tag is TrackedColumn sc ? sc == view.SortColumn : sub.Tag is bool d && d == view.SortDescending;
-        }
+        foreach (var (item, on) in _viewItems) item.Checked = on();
     }
 
     void BuildRowMenu()
@@ -1066,14 +1381,19 @@ sealed class TrackedGamesForm : ThemedWindow
             item.Click += (_, _) => act();
             _rowMenu.Items.Add(item);
         }
-        Add(new ToolStripMenuItem("Open log"), OpenLog);
+        Add(new ToolStripMenuItem("Open log") { ShortcutKeyDisplayString = "Enter" }, OpenLog);
+        Add(new ToolStripMenuItem("Rename...") { ShortcutKeyDisplayString = "F2" }, Rename);
         Add(new ToolStripMenuItem("Find on Backloggd..."), FindOnBackloggd);
-        Add(new ToolStripMenuItem("Rename..."), Rename);
         Add(new ToolStripMenuItem("Reset status"), ResetStatus);
-        Add(new ToolStripMenuItem("Never ask again"), NeverAsk);
+        Add(new ToolStripMenuItem(NeverAskText), ToggleNever);
         Add(new ToolStripMenuItem(TreatAsEmulator), ToggleEmulator);
         _rowMenu.Items.Add(new ToolStripSeparator());
-        Add(new DangerMenuItem("Remove"), Remove);
+        Add(new DangerMenuItem("Remove") { ShortcutKeyDisplayString = "Del" }, Remove);
+        _rowMenu.Items.Add(new ToolStripSeparator());
+        _rowMenu.Items.Add(SortBy());
+        var columns = ThemedMenu.Submenu("Columns");
+        columns.DropDownItems.AddRange(ColumnItems().ToArray());
+        _rowMenu.Items.Add(columns);
         _rowMenu.FitItemHeights();
         _rowMenu.Opening += (_, e) =>
         {
@@ -1082,20 +1402,32 @@ sealed class TrackedGamesForm : ThemedWindow
         };
     }
 
-    // The same rules as the buttons.
     void SyncRowMenu()
     {
+        SyncViewItems();
         var g = Selected;
-        var game = g is { IsEmulator: false };
         foreach (var item in _rowMenu.Items.OfType<ToolStripMenuItem>())
         {
-            item.Enabled = item.Text switch
+            switch (item.Text)
             {
-                "Open log" or "Find on Backloggd..." or "Reset status" or "Never ask again" => game,
-                TreatAsEmulator or TreatAsOneGame => g?.ExePath is not null,
-                _ => g is not null,
-            };
-            if (item.Text is TreatAsEmulator or TreatAsOneGame) item.Text = g is { IsEmulator: true } ? TreatAsOneGame : TreatAsEmulator;
+                case "Open log" or "Find on Backloggd...":
+                    item.Enabled = g is { IsEmulator: false };
+                    break;
+                case "Reset status":
+                    item.Enabled = g is not null && CanReset(g);
+                    break;
+                case NeverAskText or AskAgainText:
+                    item.Enabled = g is { IsEmulator: false };
+                    item.Text = NeverText(g);
+                    break;
+                case TreatAsEmulator or TreatAsOneGame:
+                    item.Available = g?.ExePath is not null;
+                    item.Text = g is { IsEmulator: true } ? TreatAsOneGame : TreatAsEmulator;
+                    break;
+                case "Rename..." or "Remove":
+                    item.Enabled = g is not null;
+                    break;
+            }
         }
     }
 
@@ -1118,7 +1450,11 @@ sealed class TrackedGamesForm : ThemedWindow
             _rowMenu.Show(screen);
             return;
         }
-        if (_list.SelectedItems.Count == 0) return;
+        if (_list.SelectedItems.Count == 0)
+        {
+            _headerMenu.Show(_list, new Point(TextInset(0), _list.HeaderBottom));
+            return;
+        }
         var row = _list.SelectedItems[0];
         row.EnsureVisible();
         var name = ColumnIndex(TrackedColumn.Name);
@@ -1138,7 +1474,7 @@ sealed class TrackedGamesForm : ThemedWindow
             GameStatus.Playing => "Playing",
             GameStatus.Finished => "Finished",
             GameStatus.Dropped => "Dropped",
-            _ => g.Asked ? "Ignored" : "Not logged yet",
+            _ => g.Asked && !g.AskAgain ? "Ignored" : "Not logged yet",
         };
     }
 
@@ -1176,8 +1512,7 @@ sealed class TrackedGamesForm : ThemedWindow
         {
             TrackedColumn.Status => By(StatusLabel, cmp),
             TrackedColumn.TimePlayed => By(g => g.TotalMinutes),
-            TrackedColumn.Added => By(g => g.AddedAt),
-            // Unmatched games stay at the end either way.
+            TrackedColumn.Added => desc ? all.OrderBy(g => g.AddedAt == DateTime.MinValue).ThenByDescending(g => g.AddedAt) : all.OrderBy(g => g.AddedAt == DateTime.MinValue).ThenBy(g => g.AddedAt),
             TrackedColumn.Backloggd => (desc ? all.OrderBy(g => Matched(g) is null).ThenByDescending(Matched, cmp) : all.OrderBy(g => Matched(g) is null).ThenBy(Matched, cmp)),
             TrackedColumn.Source => By(Source, cmp),
             _ => By(g => g.DisplayName, cmp),
@@ -1208,7 +1543,10 @@ sealed class TrackedGamesForm : ThemedWindow
     // was activated) keep the scroll position the user chose.
     public void Refill(bool reveal = false)
     {
-        var selectedId = Selected?.Id ?? _hiddenSelection;
+        var selectedId = _hiddenSelection ?? Selected?.Id;
+        var removed = Selected is { } was && !_state.Games.ContainsKey(was.Id);
+        var selectedIndex = _list.SelectedIndices.Count > 0 ? _list.SelectedIndices[0] : -1;
+        var filter = _filter.Box.Text.Trim();
         var top = _list.TopItem?.Index ?? 0;
         if (_showEmulators.Checked != View.ShowEmulators) _showEmulators.Checked = View.ShowEmulators;
         var rows = Sorted().Select(g => new ListViewItem(_columns.Select(c => Cell(g, c)).ToArray()) { Tag = g }).ToArray();
@@ -1218,8 +1556,11 @@ sealed class TrackedGamesForm : ThemedWindow
             _list.Items.Clear();
             _list.Items.AddRange(rows);
             var item = rows.FirstOrDefault(i => ((GameRecord)i.Tag!).Id == selectedId);
+            var hidden = item is null && selectedId is not null && _state.Games.ContainsKey(selectedId) ? selectedId : null;
+            if (item is null && rows.Length > 0)
+                item = removed ? rows[Math.Min(selectedIndex, rows.Length - 1)] : filter.Length > 0 ? rows[0] : null;
             if (item is not null) { item.Selected = true; item.Focused = true; }
-            _hiddenSelection = item is null ? selectedId : null;
+            _hiddenSelection = hidden;
         }
         finally { _list.EndUpdate(); }
         // After EndUpdate: inside an update the list can't scroll to a row near the end.
@@ -1227,18 +1568,22 @@ sealed class TrackedGamesForm : ThemedWindow
         if (reveal && _list.SelectedItems.Count > 0) _list.SelectedItems[0].EnsureVisible();
         _hot = -1;
         var empty = _list.Items.Count == 0;
-        var filter = _filter.Box.Text.Trim();
-        _empty.Message = _state.Games.Count == 0
-            ? "No games yet. Play a Steam game, or use Track a running game for others."
-            : filter.Length > 0 ? FilterNoMatch(filter)
-            : "Only emulators are tracked. Turn on Show emulators to see them.";
+        var games = _state.Games.Count > 0;
+        _empty.Message = !games ? "No games yet. Play a game, or track one that is running."
+            : filter.Length == 0 ? "Only emulators are tracked. Turn on Show emulators to see them."
+            : !View.ShowEmulators && _state.Games.Values.Any(g => g.IsEmulator && Matches(g, filter)) ? OnlyHiddenEmulator(filter)
+            : FilterNoMatch(filter);
+        _list.AccessibleDescription = $"Sorted by {Title(View.SortColumn)}, {(View.SortDescending ? "descending" : "ascending")}";
+        // Read before anything hides: Windows then moves the focus to whatever comes next.
+        var active = ActiveControl;
         _empty.Visible = empty;
-        if (_empty.Action is { } track) track.Visible = _state.Games.Count == 0;
+        if (_empty.Action is { } track) track.Visible = !games;
         _list.Visible = !empty;
-        _bar.Visible = !empty;
-        // With no games at all there is nothing to show or hide.
-        _showEmulators.Visible = _state.Games.Count > 0;
-        _filter.Visible = _state.Games.Count > 0;
+        _bar.Visible = games;
+        _track.Visible = games;
+        _showEmulators.Visible = games;
+        _filter.Visible = games;
+        if (active is not { Visible: true }) ActiveControl = !empty ? _list : games ? _filter.Box : _empty.Action;
         FitList();
         MeasureColumns();
         UpdateActions();
@@ -1251,18 +1596,18 @@ sealed class TrackedGamesForm : ThemedWindow
     {
         var room = _frame.DisplayRectangle.Height;
         if (room <= 0) return;
-        var h = Math.Min(_list.WholeRowsHeight(room, Px(32)), _list.ContentHeight(Px(32)));
+        var h = Math.Min(_list.WholeRowsHeight(room, Px(Theme.RowHeight)), _list.ContentHeight(Px(Theme.RowHeight)));
         if (_list.Height != h) _list.Height = h;
     }
 
-    // A moved or restored window is painted again in full: the frame, the header, the rows and the
-    // scrollbar, so nothing drawn for the old place or size stays.
     void RepaintList()
     {
         _frame.Invalidate(true);
         _list.RepaintHeader();
         _scroll.Sync();
     }
+
+    FormWindowState _lastState = FormWindowState.Normal;
 
     protected override void OnResizeEnd(EventArgs e)
     {
@@ -1273,12 +1618,14 @@ sealed class TrackedGamesForm : ThemedWindow
     protected override void OnSizeChanged(EventArgs e)
     {
         base.OnSizeChanged(e);
+        if (WindowState == _lastState) return;
+        _lastState = WindowState;
         if (_frame is not null) RepaintList();
     }
 
-    protected override void OnMove(EventArgs e)
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
-        base.OnMove(e);
+        base.OnDpiChanged(e);
         if (_frame is not null) RepaintList();
     }
 
@@ -1291,20 +1638,23 @@ sealed class TrackedGamesForm : ThemedWindow
         var focused = ActiveControl as ThemedButton;
         foreach (var b in _actions) b.Enabled = any;
         foreach (var b in _gameActions) b.Enabled = g is { IsEmulator: false };
+        _reset.Enabled = g is not null && CanReset(g);
+        var never = NeverText(g);
+        if (_never.Text != never) _never.Text = _never.AccessibleName = never;
         _emulatorToggle.Enabled = g?.ExePath is not null;
         var toggle = g is { IsEmulator: true } ? TreatAsOneGame : TreatAsEmulator;
         if (_emulatorToggle.Text != toggle) _emulatorToggle.Text = _emulatorToggle.AccessibleName = toggle;
-        if (focused is { Enabled: false } || ActiveControl is ThemedButton { Enabled: false }) ActiveControl = _list;
+        if (focused is { Enabled: false } || ActiveControl is ThemedButton { Enabled: false }) ActiveControl = _list.Items.Count > 0 ? _list : _filter.Box;
     }
 
-    // Widths at 96 DPI. Status, Time played and Added are as wide as their widest text. Name, Backloggd and Source
-    // share the rest by weight; in a window too narrow, Source gives up width first, then Backloggd, then Name.
-    static ColumnSpec Flexible(TrackedColumn c, Func<int, int> px) => c switch
+    ColumnSpec Flexible(TrackedColumn c) => c switch
     {
-        TrackedColumn.Name => ColumnSpec.Flex(5, px(160), px(72), 3),
-        TrackedColumn.Backloggd => ColumnSpec.Flex(3, px(120), px(48), 2),
-        _ => ColumnSpec.Flex(3, px(100), px(48), 1),
+        TrackedColumn.Name => ColumnSpec.Flex(5, Px(160), Px(72), 3, Content(c)),
+        TrackedColumn.Backloggd => ColumnSpec.Flex(3, Px(120), Px(120), 2, Content(c), optional: true),
+        _ => ColumnSpec.Flex(3, Px(100), Px(100), 1, Content(c), optional: true),
     };
+
+    int Content(TrackedColumn c) => _contentWidths.GetValueOrDefault(c, Px(80));
 
     static bool SizedToContent(TrackedColumn c) => c is TrackedColumn.Status or TrackedColumn.TimePlayed or TrackedColumn.Added;
 
@@ -1312,7 +1662,7 @@ sealed class TrackedGamesForm : ThemedWindow
 
     // Measured again whenever the rows, the columns shown or the DPI change.
     // The list adds one pixel under the image, so 31 gives the 32 px row.
-    Size RowImage() => new(1, Px(32) - 1);
+    Size RowImage() => new(1, Px(Theme.RowHeight) - 1);
 
     void MeasureColumns()
     {
@@ -1320,7 +1670,7 @@ sealed class TrackedGamesForm : ThemedWindow
         for (var i = 0; i < _columns.Count; i++)
         {
             var c = _columns[i];
-            if (!SizedToContent(c)) continue;
+            if (c == TrackedColumn.Icon) continue;
             var col = i;
             var texts = _list.Items.Cast<ListViewItem>().Select(item => item.SubItems[col].Text);
             _contentWidths[c] = _list.ContentWidth(HeaderText(c), texts, TextInset(i), Px(Theme.S2), Px(GameList.SortMarkWidth));
@@ -1329,24 +1679,37 @@ sealed class TrackedGamesForm : ThemedWindow
     }
 
     IReadOnlyList<ColumnSpec> ColumnSpecs() => _columns.Select(c =>
-        c == TrackedColumn.Icon ? ColumnSpec.Fixed(Px(IconWidth))
-        : SizedToContent(c) ? ColumnSpec.Fixed(_contentWidths.GetValueOrDefault(c, Px(80)))
-        : Flexible(c, Px)).ToList();
+        c == TrackedColumn.Icon ? ColumnSpec.Fixed(Px(Theme.IconColumn))
+        : SizedToContent(c) ? ColumnSpec.Fixed(Content(c))
+        : Flexible(c)).ToList();
 
     void OnColumnClick(object? sender, ColumnClickEventArgs e)
     {
         var c = ColumnAt(e.Column);
         if (!TrackedListView.CanSort(c)) return;
         var view = View;
-        SetSort(c, c == view.SortColumn ? !view.SortDescending : c is TrackedColumn.TimePlayed or TrackedColumn.Added);
+        SetSort(c, c == view.SortColumn ? !view.SortDescending : StartsDescending(c));
     }
+
+    static bool StartsDescending(TrackedColumn c) => c is TrackedColumn.TimePlayed or TrackedColumn.Added;
 
     void OnListMouseMove(object? sender, MouseEventArgs e)
     {
         var hit = _list.HitTest(e.Location);
         SetHot(hit.Item?.Index ?? -1);
         var col = hit.Item is not null && hit.SubItem is not null ? hit.Item.SubItems.IndexOf(hit.SubItem) : -1;
-        SetTip(hit.Item is { Tag: GameRecord g } item ? TipFor(item, g, col) : null);
+        _tip.Set(hit.Item is { Tag: GameRecord g } item ? TipFor(item, g, col) : null);
+    }
+
+    internal (string? Text, Point At) SelectedTip()
+    {
+        if (Selected is not { } g) return default;
+        var item = _list.SelectedItems[0];
+        var tips = Enumerable.Range(0, _columns.Count)
+            .Where(c => _list.Columns[c].Width > 0 && (_columns[c] == TrackedColumn.TimePlayed || Truncated(item, c)))
+            .Select(c => TipFor(item, g, c)).OfType<string>().ToList();
+        var name = ColumnIndex(TrackedColumn.Name);
+        return (tips.Count == 0 ? null : string.Join(Environment.NewLine, tips), new Point(TextRect(CellRect(item, name), name).X, item.Bounds.Bottom));
     }
 
     // Source shows the exe path, Backloggd the game's address, Time played what the app added to the journal; a
@@ -1367,6 +1730,8 @@ sealed class TrackedGamesForm : ThemedWindow
     internal string? TipFor(ListViewItem item, GameRecord g, TrackedColumn c) => TipFor(item, g, ColumnIndex(c));
 
     internal static string SentTip(int minutes) => $"Sent to Backloggd: {Format.Minutes(minutes)}";
+
+    internal bool RightAligned(int col) => ColumnAt(col) == TrackedColumn.TimePlayed;
 
     internal Rectangle CellRect(ListViewItem item, int col)
     {
@@ -1394,14 +1759,6 @@ sealed class TrackedGamesForm : ThemedWindow
         return need > room;
     }
 
-    void SetTip(string? text)
-    {
-        if (text == _tipText) return;
-        _tipText = text;
-        _tip.Hide(_list);
-        _tip.SetToolTip(_list, text ?? "");
-    }
-
     void SetHot(int index)
     {
         if (index == _hot) return;
@@ -1422,36 +1779,50 @@ sealed class TrackedGamesForm : ThemedWindow
     {
         var g = e.Graphics;
         var b = e.Bounds;
-        using (var brush = new SolidBrush(Theme.Surface)) g.FillRectangle(brush, b);
+        var col = e.ColumnIndex;
+        if (b.Width <= 0) return;
+        var sortable = TrackedListView.CanSort(ColumnAt(col));
+        var pressed = sortable && _list.HeaderPressed == col;
+        var hot = pressed || (sortable && _list.HeaderHot == col);
+        using (var brush = new SolidBrush(pressed ? Theme.Highlight : hot ? Theme.Raised : Theme.Surface)) g.FillRectangle(brush, b);
         using (var brush = new SolidBrush(Theme.Border)) g.FillRectangle(brush, b.Left, b.Bottom - 1, b.Width, 1);
-        var left = TextInset(e.ColumnIndex);
+        if (hot && Theme.HighContrast)
+            using (var pen = new Pen(Theme.Focus)) g.DrawRectangle(pen, b.X, b.Y, b.Width - 1, b.Height - 1);
+        var ink = hot ? Theme.TextMuted : Theme.TextSubtle;
         var text = e.Header?.Text ?? "";
-        var rect = new Rectangle(b.X + left, b.Y, Math.Max(0, b.Width - left - Px(Theme.S2)), b.Height);
-        TextRenderer.DrawText(g, text, Theme.Caption, rect, Theme.TextSubtle, CellFlags);
-        if (ColumnAt(e.ColumnIndex) != View.SortColumn || text.Length == 0) return;
-        var tw = TextRenderer.MeasureText(g, text, Theme.Caption, Size.Empty, TextFormatFlags.NoPadding).Width;
-        var x = rect.X + tw + Px(6);
-        var cy = b.Y + b.Height / 2f;
-        float hw = Px(4), hh = Px(2);
+        var rect = TextRect(b, col);
+        var sorted = sortable && ColumnAt(col) == View.SortColumn && text.Length > 0;
+        var mark = sorted ? Math.Min(Px(GameList.SortMarkWidth), rect.Width) : 0;
+        var right = RightAligned(col);
+        var textRect = right ? new Rectangle(rect.X + mark, rect.Y, rect.Width - mark, rect.Height) : new Rectangle(rect.X, rect.Y, rect.Width - mark, rect.Height);
+        TextRenderer.DrawText(g, text, Theme.Caption, textRect, ink, Flags(col));
+        if (!sorted) return;
+        var tw = Math.Min(textRect.Width, TextRenderer.MeasureText(g, text, Theme.Caption, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width);
+        int w = Px(8), h = Px(4), gap = Px(6);
+        var x = right ? textRect.Right - tw - gap - w : textRect.X + tw + gap;
+        x = Math.Clamp(x, b.X, Math.Max(b.X, b.Right - w));
+        var top = b.Y + (b.Height - h) / 2;
         var pts = View.SortDescending
-            ? new[] { new PointF(x, cy - hh), new PointF(x + hw * 2, cy - hh), new PointF(x + hw, cy + hh) }
-            : new[] { new PointF(x, cy + hh), new PointF(x + hw * 2, cy + hh), new PointF(x + hw, cy - hh) };
-        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-        using var tri = new SolidBrush(Theme.TextSubtle);
-        g.FillPolygon(tri, pts);
+            ? new[] { new Point(x, top), new Point(x + w, top), new Point(x + w / 2, top + h) }
+            : new[] { new Point(x, top + h), new Point(x + w, top + h), new Point(x + w / 2, top) };
+        var state = g.Save();
+        Theme.Crisp(g);
+        using (var tri = new SolidBrush(ink)) g.FillPolygon(tri, pts);
+        g.Restore(state);
     }
+
+    TextFormatFlags Flags(int col) => RightAligned(col) ? (CellFlags & ~TextFormatFlags.Left) | TextFormatFlags.Right : CellFlags;
 
     void DrawCell(object? sender, DrawListViewSubItemEventArgs e)
     {
-        if (e.Item is null || e.SubItem is null) return;
+        if (e.Item is null || e.SubItem is null || _list.Columns[e.ColumnIndex].Width <= 0) return;
         var g = e.Graphics;
         var row = e.Item.Bounds;
         var selected = e.Item.Selected;
         var raised = selected || e.ItemIndex == _hot;
         var cell = e.ColumnIndex == 0 ? CellRect(e.Item, 0) : e.Bounds;
-        using (var brush = new SolidBrush(selected ? Theme.Highlight : raised ? Theme.Raised : Theme.SurfaceAlt)) g.FillRectangle(brush, cell);
-        if (e.ColumnIndex == 0 && selected)
-            using (var brush = new SolidBrush(Theme.Accent)) g.FillRectangle(brush, row.X, row.Y, Px(2), row.Height);
+        Theme.PaintRowFill(g, cell, row, selected, raised);
+        if (e.ColumnIndex == 0 && selected) Theme.PaintSelectionPill(g, new Rectangle(row.X, row.Y, cell.Width, row.Height), DeviceDpi / 96f);
 
         var game = e.Item.Tag as GameRecord;
         var column = ColumnAt(e.ColumnIndex);
@@ -1469,18 +1840,20 @@ sealed class TrackedGamesForm : ThemedWindow
             _ => Theme.TextSubtle,
         };
         if (raised && color == Theme.TextSubtle) color = Theme.TextMuted;
-        TextRenderer.DrawText(g, e.SubItem.Text, Theme.Body, TextRect(cell, e.ColumnIndex), color, CellFlags);
+        TextRenderer.DrawText(g, e.SubItem.Text, Theme.Body, TextRect(cell, e.ColumnIndex), color, Flags(e.ColumnIndex));
     }
 
-    // The 20 px icon sits where the first column's text would start, centred in the 32 px row.
     internal Rectangle IconRect(Rectangle cell)
     {
-        var s = Px(IconSize);
+        var s = Px(Theme.IconSize);
         return new Rectangle(cell.X + TextInset(0), cell.Y + (cell.Height - s) / 2, s, s);
     }
 
-    void DrawIcon(Graphics g, Rectangle cell, GameRecord? game) =>
-        _icons.Draw(g, IconRect(cell), game is null ? null : _icons.For(game), game?.DisplayName, Px(4));
+    void DrawIcon(Graphics g, Rectangle cell, GameRecord? game)
+    {
+        var icon = IconRect(cell);
+        _icons.Draw(g, icon, game is null ? null : _icons.For(game, icon.Width), game?.DisplayName, Px(Theme.ControlRadius));
+    }
 }
 
 // Buttons on the left that wrap only when the window is too narrow for one row, and one button
@@ -1506,8 +1879,17 @@ sealed class ActionBar : Control
 
     int Gap => Theme.Px(this, Theme.S2);
 
-    int LeftHeight(int width) =>
-        _left.GetPreferredSize(new Size(Math.Max(1, width - _right.PreferredSize.Width - Gap), 0)).Height;
+    // The buttons' bodies are 8 apart, beside and below each other. Set here in device pixels: a margin the window
+    // scales rounds on its own and leaves the gap a pixel off above 100%.
+    int Space => Math.Max(0, Gap - Theme.Px(this, Theme.FocusPad) * 2);
+
+    int LeftHeight(int width)
+    {
+        var margin = new Padding(0, 0, Space, Space);
+        foreach (Control c in _left.Controls)
+            if (c.Margin != margin) c.Margin = margin;
+        return _left.GetPreferredSize(new Size(Math.Max(1, width - _right.PreferredSize.Width - Gap), 0)).Height - Space;
+    }
 
     public override Size GetPreferredSize(Size proposedSize)
     {
@@ -1520,13 +1902,13 @@ sealed class ActionBar : Control
         base.OnLayout(levent);
         var rs = _right.PreferredSize;
         _right.SetBounds(Width - rs.Width, 0, rs.Width, rs.Height);
-        _left.SetBounds(0, 0, Math.Max(1, Width - rs.Width - Gap), LeftHeight(Width));
+        _left.SetBounds(0, 0, Math.Max(1, Width - rs.Width - Gap), LeftHeight(Width) + Space);
     }
 }
 
 sealed class RenameDialog : ThemedWindow
 {
-    readonly ThemedInput _input = new("Game name");
+    readonly ThemedInput _input = new("Game name", "Game name");
     readonly TableLayoutPanel _root = Stack();
 
     public string Value => _input.Box.Text;
@@ -1539,12 +1921,13 @@ sealed class RenameDialog : ThemedWindow
         MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(380, 160);
+        ClientSize = new Size(Theme.DialogWidth, 160);
 
         AddRow(_root, Heading("Rename game"));
         AddRow(_root, Line("Shown in popups and used to search Backloggd.", Theme.TextMuted, Theme.S3));
         _input.Dock = DockStyle.Fill;
         _input.Margin = Inset();
+        _input.Box.MaxLength = 100;
         _input.Box.Text = initial;
         AddRow(_root, _input);
         var save = new ThemedButton("Save", ButtonKind.Primary) { DialogResult = DialogResult.OK };
@@ -1596,7 +1979,7 @@ sealed class ConfirmDialog : ThemedWindow
         MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(400, 160);
+        ClientSize = new Size(Theme.DialogWidth, 160);
 
         _heading = Heading(heading);
         AddRow(_root, _heading);
@@ -1615,6 +1998,8 @@ sealed class ConfirmDialog : ThemedWindow
     protected override void OnLoad(EventArgs e)
     {
         foreach (var l in new[] { _heading, _message }) l.MaximumSize = new Size(ClientSize.Width - _root.Padding.Horizontal - l.Margin.Horizontal, 0);
+        _heading.AccessibleName = _heading.Text;
+        _heading.Text = ThemedLabel.Shorten(_heading.Text, _heading.Font, _heading.MaximumSize.Width, 3);
         ClientSize = new Size(ClientSize.Width, _root.GetPreferredSize(new Size(ClientSize.Width, 0)).Height);
         base.OnLoad(e);
     }

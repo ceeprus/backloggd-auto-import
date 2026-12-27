@@ -717,10 +717,7 @@ sealed class JournalWindow : Form
         switch (r.Kind)
         {
             case JournalScriptKind.Failed:
-                // No log on Backloggd yet: saving would create one, which needs facts not confirmed live.
-                Complete(r.Step == "stopped" ? JournalOutcome.Stopped
-                    : r.Step == "no log" ? JournalOutcome.Unsupported("new log not supported yet")
-                    : JournalOutcome.Failed(r.Step));
+                Complete(r.Step == "stopped" ? JournalOutcome.Stopped : JournalOutcome.Failed(r.Step));
                 return;
             case JournalScriptKind.Unsupported:
                 Complete(JournalOutcome.Unsupported(r.Step));
