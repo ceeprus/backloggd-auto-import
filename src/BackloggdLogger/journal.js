@@ -373,12 +373,6 @@
     const dialogFields = () => [...document.querySelectorAll('#playthrough-modal input, #playthrough-modal textarea, #playthrough-modal select')]
       .filter((el) => !skipType(el));
     const dialogSig = () => JSON.stringify(dialogFields().map((el) => [el.id || el.name, fieldValue(el)]));
-    if ((await settle(dialogSig, 500, 8000)) === null || !dialog()) { fail('session dialog moving'); return; }
-    if ((window.__dateModalLoaded || 0) - loadedBefore !== 1) { fail('session dialog loaded twice'); return; }
-    const hours = q('#play_date_hours');
-    const minutes = q('#play_date_minutes');
-    if (!hours || !minutes) { fail('session minutes'); return; }
-
     // The dialog must be the target day's. It has no date field: the header shows the day ("Nov 8", no year), read with the
     // calendar's year, and the id is #play-date-id[date_id]. A December session seen from January is the year before.
     const dialogDay = () => {
@@ -390,6 +384,15 @@
       const year = Number(shown.slice(0, 4)) - (month > Number(shown.slice(5, 7)) ? 1 : 0);
       return `${year}-${String(month).padStart(2, '0')}-${m[2].padStart(2, '0')}`;
     };
+    const rightDay = (day) => !!day && (continued ? day < opts.date : day === opts.date);
+    // The page can fill the dialog well after its answer arrives.
+    await waitFor(() => rightDay(dialogDay()), 3000);
+    if ((await settle(dialogSig, 500, 8000)) === null || !dialog()) { fail('session dialog moving'); return; }
+    if ((window.__dateModalLoaded || 0) - loadedBefore !== 1) { fail('session dialog loaded twice'); return; }
+    const hours = q('#play_date_hours');
+    const minutes = q('#play_date_minutes');
+    if (!hours || !minutes) { fail('session minutes'); return; }
+
     // A saved session has a positive id; the one the page just made, a negative one.
     const sessionIdOf = () => {
       const el = q('#play-date-id');
@@ -398,7 +401,7 @@
     };
     const day = dialogDay();
     if (!day) { fail('session day unreadable'); return; }
-    if (continued ? !(day < opts.date) : day !== opts.date) { fail('session date', { dialogDate: day }); return; }
+    if (!rightDay(day)) { fail('session date', { dialogDate: day }); return; }
     const sessionId = sessionIdOf();
     if (!sessionId) { fail(newSession ? 'new session id' : 'session id'); return; }
     mark('session');
