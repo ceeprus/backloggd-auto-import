@@ -23,6 +23,9 @@ sealed class PopupPrompter : IPrompter
 
     AppSettings Settings => _settings();
 
+    // While popups are paused, a notice goes to Missed popups unshown, unless it answers what the user just did.
+    public Func<bool>? Paused { get; set; }
+
     // Takes a popup that went away unanswered (it timed out, a fullscreen game hid it, or the app
     // closed it) into the missed queue.
     public Action<MissedPopup>? Missed { get; set; }
@@ -51,10 +54,13 @@ sealed class PopupPrompter : IPrompter
         catch (Exception ex) { Log.Write("errors", "popup mark as: " + ex); }
     }
 
+    // Asked at the start, and again at the close of a game that is still waiting to be added.
+    const string AddAsPlaying = "Add it to Backloggd as Playing?";
+
     public void AskStart(GameRecord g, DateTime startedAt) =>
         Show(new MissedPopup
         {
-            GameId = g.Id, Kind = MissedKind.Start, Title = $"{g.DisplayName} started", Body = "Add it to Backloggd as Playing?",
+            GameId = g.Id, Kind = MissedKind.Start, Title = $"{g.DisplayName} started", Body = AddAsPlaying,
             SessionStart = DateOnly.FromDateTime(startedAt),
         }, again: false);
 
@@ -68,7 +74,7 @@ sealed class PopupPrompter : IPrompter
     public void AskStatus(GameRecord g, TimeSpan played) =>
         Show(new MissedPopup
         {
-            GameId = g.Id, Kind = MissedKind.Status, Title = Format.Closed(g.DisplayName, played), Body = "Update your log?",
+            GameId = g.Id, Kind = MissedKind.Status, Title = Format.Closed(g.DisplayName, played), Body = g.PendingStart is null ? "Update your log?" : AddAsPlaying,
             SessionStart = DateOnly.FromDateTime(DateTime.Today),
         }, again: false);
 
@@ -81,7 +87,7 @@ sealed class PopupPrompter : IPrompter
     void Notify(string text, MissedAction action, string? path)
     {
         var (title, body) = SplitNotice(text);
-        Show(new MissedPopup { Kind = MissedKind.Notice, Title = title, Body = body, Action = action, ActionPath = path }, again: false);
+        Show(new MissedPopup { Kind = MissedKind.Notice, Title = title, Body = body, Action = action, ActionPath = path }, again: false, answersUser: action == MissedAction.None);
     }
 
     // Play time the journal run gave up on, with Open log before Close. The game's name stays in the
@@ -108,9 +114,9 @@ sealed class PopupPrompter : IPrompter
     public void NotifyJournalPaused() =>
         Show(new MissedPopup { Kind = MissedKind.Notice, Title = JournalPausedTitle, Body = JournalPausedBody }, again: false);
 
-    internal const string JournalPausedTitle = "Stopped adding play time to Backloggd";
+    internal const string JournalPausedTitle = "Stopped saving to Backloggd";
 
-    internal const string JournalPausedBody = "The app's hidden Backloggd window got focus. Play time waits and is added after the app restarts.";
+    internal const string JournalPausedBody = "Restart the app to go on. Play time is kept, and Mark as choices for a day.";
 
     internal static (string Title, string Body) SplitNotice(string text)
     {
@@ -130,8 +136,13 @@ sealed class PopupPrompter : IPrompter
     internal bool ShownAgain(string id) => _again.TryGetValue(id, out var open) && !open.IsDisposed;
 
     // Every popup is built from its description, the first time and when it is shown again.
-    void Show(MissedPopup m, bool again)
+    void Show(MissedPopup m, bool again, bool answersUser = false)
     {
+        if (m.Kind == MissedKind.Notice && !again && !answersUser && Paused?.Invoke() == true)
+        {
+            Missed?.Invoke(m);
+            return;
+        }
         var settings = Settings;
         var id = m.GameId ?? "";
         var session = m.SessionStart ?? DateOnly.FromDateTime(DateTime.Today);
@@ -156,7 +167,7 @@ sealed class PopupPrompter : IPrompter
                 // A popup that timed out behind a fullscreen game gives the question back (Unseen),
                 // so it is asked again when the game closes.
                 popup = new PromptPopup(m.Title, m.Body,
-                    new[] { Button("Add as Playing", PromptAnswer.Yes), Button("Not now", PromptAnswer.NotNow), Button("Never ask again", PromptAnswer.Never) },
+                    new[] { Button("Add as Playing", PromptAnswer.Yes), Button("Not now", PromptAnswer.NotNow), Button(PromptPopup.NeverLabel, PromptAnswer.Never) },
                     again ? null : TimeSpan.FromSeconds(settings.StartPopupSeconds), again ? null : Fullscreen.IsBusy,
                     again ? null : sawBusy =>
                     {
@@ -169,13 +180,13 @@ sealed class PopupPrompter : IPrompter
                     new[]
                     {
                         Button("Playing", PromptAnswer.AddPlaying), Button("Finished", PromptAnswer.AddFinished),
-                        Button("Not now", PromptAnswer.NotNow), Button("Never ask again", PromptAnswer.Never),
+                        Button("Not now", PromptAnswer.NotNow), Button(PromptPopup.NeverLabel, PromptAnswer.Never),
                     },
                     null, corner: settings.PopupCorner, onEnded: ended);
                 break;
             case MissedKind.Status:
                 popup = new PromptPopup(m.Title, m.Body,
-                    new[] { Button("Skip", PromptAnswer.Skip), Button("Never ask again", PromptAnswer.Never) },
+                    new[] { Button("Skip", PromptAnswer.Skip), Button(PromptPopup.NeverLabel, PromptAnswer.Never) },
                     again ? null : TimeSpan.FromSeconds(settings.ClosePopupSeconds),
                     openLog: choice =>
                     {
@@ -216,33 +227,42 @@ sealed class PopupPrompter : IPrompter
         catch (Exception ex) { Log.Write("errors", "keep pick: " + ex); }
     }
 
-    static readonly TimeSpan SavedTimeout = TimeSpan.FromSeconds(5);
+    static readonly TimeSpan ConfirmTimeout = TimeSpan.FromSeconds(5);
 
-    // A Mark as choice the app saved: the game as the title, what was saved as the body, 5 s, Close
-    // only. Not kept in Missed popups: nothing is left to do.
-    public void NotifyStatusSaved(GameRecord g, StatusPick pick) =>
-        new PromptPopup(g.DisplayName, pick.SavedBody(), new (string, Action?)[] { ("Close", null) }, SavedTimeout,
+    // What just happened to a game: its name as the title, 5 s, Close only. Not kept in Missed popups:
+    // nothing is left to do.
+    void Confirm(GameRecord g, string body) =>
+        new PromptPopup(g.DisplayName, body, new (string, Action?)[] { ("Close", null) }, ConfirmTimeout,
             corner: Settings.PopupCorner, notice: true).Show();
+
+    // A Mark as choice the app saved.
+    public void NotifyStatusSaved(GameRecord g, StatusPick pick)
+    {
+        if (Paused?.Invoke() != true) Confirm(g, pick.SavedBody());
+    }
+
+    // After Add as Playing.
+    public void NotifyQueued(GameRecord g) => Confirm(g, QueuedBody);
+
+    internal const string QueuedBody = "Added when you press Open log after the game closes.";
 
     // A Mark as choice the app gave up on, with Open log (the box opens with that choice in it).
     public void NotifyStatusFailed(GameRecord g, StatusPick pick) =>
-        Show(new MissedPopup { GameId = g.Id, Kind = MissedKind.Notice, Title = pick.FailedTitle(g.DisplayName), Body = StatusFailedBody, Action = MissedAction.OpenLog }, again: false);
-
-    internal const string StatusFailedBody = "Open log to save it in the log box.";
+        Show(new MissedPopup { GameId = g.Id, Kind = MissedKind.Notice, Title = StatusPick.FailedTitle(g.DisplayName), Body = pick.FailedBody(), Action = MissedAction.OpenLog }, again: false);
 
     // A choice that waited more than a day: not saved, since the log may have changed since.
     public void NotifyStatusExpired(GameRecord g, StatusPick pick) =>
-        Show(new MissedPopup { GameId = g.Id, Kind = MissedKind.Notice, Title = pick.ExpiredTitle(g.DisplayName), Body = StatusExpiredBody, Action = MissedAction.OpenLog }, again: false);
+        Show(new MissedPopup { GameId = g.Id, Kind = MissedKind.Notice, Title = StatusPick.ExpiredTitle(g.DisplayName), Body = StatusExpiredBody, Action = MissedAction.OpenLog }, again: false);
 
     internal const string StatusExpiredBody = "It waited more than a day, so your log may have changed. Open log to save it there.";
 
     // A choice for a game with no Backloggd match yet: kept, and saved once the game is found.
     public void NotifyPickUnmatched(GameRecord g, StatusPick pick) =>
-        Show(new MissedPopup { GameId = g.Id, Kind = MissedKind.Notice, Title = PickUnmatchedTitle(g.DisplayName), Body = PickUnmatchedBody(pick), Action = MissedAction.OpenLog }, again: false);
+        Show(new MissedPopup { GameId = g.Id, Kind = MissedKind.Notice, Title = PickUnmatchedTitle(g.DisplayName), Body = PickUnmatchedBody(pick), Action = MissedAction.OpenLog }, again: false, answersUser: true);
 
     internal static string PickUnmatchedTitle(string game) => $"{game} isn't matched on Backloggd yet";
 
-    internal static string PickUnmatchedBody(StatusPick pick) => $"{pick.Describe()} is kept. Open log to find the game, and it's saved after that.";
+    internal static string PickUnmatchedBody(StatusPick pick) => $"Open log to find the game. Your choice ({pick.Describe()}) is saved after that.";
 
     void Answer(string gameId, PromptAnswer answer, DateOnly session)
     {

@@ -25,7 +25,7 @@ sealed partial class LogWindow : ThemedWindow
     public const string OpeningText = "Opening Backloggd...";
 
     readonly EmptyState _loading = new(Theme.Surface) { Message = OpeningText };
-    // One height in every state: a 30 px button row, 12 above and below, and the 1 px line.
+    // One height in every state: a 32 px button row, 12 above and below, and the 1 px line.
     public const int BarHeight = Theme.ButtonHeight + 2 * Theme.S3 + 1;
 
     readonly TableLayoutPanel _bar = new()
@@ -39,15 +39,73 @@ sealed partial class LogWindow : ThemedWindow
         BackColor = Theme.Surface,
         Padding = new Padding(Theme.S3, Theme.S3 - Theme.FocusPad, Theme.S3 - Theme.FocusPad, Theme.S3 - Theme.FocusPad + 1),
     };
-    readonly Label _barText = new()
+    readonly BarLabel _barText = new()
     {
         Dock = DockStyle.Fill,
-        TextAlign = ContentAlignment.MiddleLeft,
-        AutoEllipsis = true,
         ForeColor = Theme.Text,
         Font = Theme.Body,
         Margin = new Padding(0, 0, Theme.S3, 0),
     };
+
+    // The bar's message on one line. A message too long for it gives up the end of the name it quotes, so the
+    // instruction after the name stays in view; the tooltip then has it in full. "&" is drawn as itself.
+    sealed class BarLabel : Label
+    {
+        const TextFormatFlags Flags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding
+            | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+
+        readonly ToolTip _tip = Theme.DarkToolTip();
+
+        public BarLabel()
+        {
+            UseMnemonic = false;
+            AutoSize = false;
+            LiveSetting = System.Windows.Forms.Automation.AutomationLiveSetting.Polite;
+        }
+
+        bool Fits(string text) => TextRenderer.MeasureText(text, Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width <= ClientSize.Width;
+
+        internal bool Cut => !Fits(Text);
+
+        // The text as drawn.
+        internal string Shown
+        {
+            get
+            {
+                var from = Text.IndexOf('"') + 1;
+                var to = Text.LastIndexOf('"');
+                if (from == 0 || to <= from || Fits(Text)) return Text;
+                string With(int n) => Text[..(from + (char.IsHighSurrogate(Text[from + n - 1]) ? n - 1 : n))].TrimEnd() + "..." + Text[to..];
+                int fits = 1, over = to - from;
+                while (over - fits > 1)
+                {
+                    var mid = (fits + over) / 2;
+                    if (Fits(With(mid))) fits = mid; else over = mid;
+                }
+                return With(fits);
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e) => TextRenderer.DrawText(e.Graphics, Shown, Font, ClientRectangle, ForeColor, Flags);
+
+        void SyncTip() => _tip.SetToolTip(this, Cut ? Text : "");
+
+        protected override void OnTextChanged(EventArgs e)
+        {
+            base.OnTextChanged(e);
+            SyncTip();
+            Invalidate();
+            if (IsHandleCreated) AccessibilityObject.RaiseLiveRegionChanged();
+        }
+
+        protected override void OnSizeChanged(EventArgs e) { base.OnSizeChanged(e); SyncTip(); }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _tip.Dispose();
+            base.Dispose(disposing);
+        }
+    }
     readonly FlowLayoutPanel _barButtons = new()
     {
         AutoSize = true,
@@ -58,16 +116,21 @@ sealed partial class LogWindow : ThemedWindow
         Margin = new Padding(0),
     };
     readonly ThemedButton _retry = new("Retry", ButtonKind.Secondary) { Visible = false };
+    readonly ThemedButton _openFolder = new("Open folder", ButtonKind.Secondary) { Visible = false };
     readonly ThemedButton _notListed = new("Not on Backloggd", ButtonKind.Secondary) { Visible = false };
     readonly ThemedButton _getWebView = new("Get WebView2", ButtonKind.Secondary) { Visible = false };
     readonly ThemedButton _change = new("Change game", ButtonKind.Secondary) { Visible = false };
-    readonly ThemedButton _finish = new("Done", ButtonKind.Primary) { Visible = false };
+    readonly ThemedButton _finish = new("Use this game", ButtonKind.Primary) { Visible = false };
     readonly System.Windows.Forms.Timer _noticeTimer = new() { Interval = 8000 };
     string? _notice;
-    string _textBeforeNotice = "";
-    bool _barBeforeNotice;
+    // What the bar says when no notice covers it; empty when it has only shown notices.
+    string _message = "";
+    // The buttons its message has. Once shown the bar stays, so the page under it never jumps.
+    Control[] _buttons = Array.Empty<Control>();
     bool _loaded;
     bool _initFailed;
+    // The page on screen is the browser's own error page, not Backloggd.
+    bool _loadFailed;
 
     readonly LogRequest? _request;
     readonly GameRecord? _game;
@@ -92,8 +155,7 @@ sealed partial class LogWindow : ThemedWindow
     readonly System.Diagnostics.Stopwatch _searchClock = new();
     const int SearchBudgetMs = 20000;
     const int CandidateWaitMs = 8000;
-    string? _matchedSlug;
-    Task<string?>? _matchedTitle;
+    bool _using;
 
     // Time since the window was made, for the step timings written to prefill.log.
     readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
@@ -123,10 +185,11 @@ sealed partial class LogWindow : ThemedWindow
             _pickQuery = pick.Length > 0 ? pick : game.DisplayName;
         }
 
-        Text = game is null ? "Backloggd" : $"Backloggd | {game.DisplayName}";
+        Text = game is null ? "Backloggd" : $"{game.DisplayName} - Backloggd";
         ClientSize = new Size(960, 780);
+        MinimumSize = new Size(640, 480);
 
-        foreach (var b in new[] { _getWebView, _retry, _notListed, _change, _finish })
+        foreach (var b in BarOrder)
         {
             b.Margin = new Padding(Theme.S2 - Theme.FocusPad * 2, 0, 0, 0);
             _barButtons.Controls.Add(b);
@@ -152,16 +215,17 @@ sealed partial class LogWindow : ThemedWindow
             try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(WebView2Page) { UseShellExecute = true }); }
             catch (Exception ex) { Log.Write("errors", "open WebView2 page: " + ex); }
         };
+        _openFolder.Click += (_, _) => TrayContext.ShowInFolder(Path.Combine(Paths.Logs, "errors.log"));
         _retry.Click += (_, _) =>
         {
-            if (_request is not null) ShowBar(OpeningText);
-            else HideBar();
+            // The bar says Opening Backloggd... until the page tells it more; the page area stays plain.
+            ShowBar(OpeningText);
             if (_initFailed)
             {
                 _initFailed = false;
                 if (!_loaded)
                 {
-                    _loading.Message = "Opening Backloggd...";
+                    _loading.Message = "";
                     _loading.Visible = true;
                 }
                 // A failure after the browser view was set up only needs the page again.
@@ -179,7 +243,7 @@ sealed partial class LogWindow : ThemedWindow
             _matchFailed = false;
             _web.CoreWebView2?.Navigate(_picking ? PickUrl() : TargetUrl());
         };
-        _finish.Click += (_, _) => Close();
+        _finish.Click += async (_, _) => await UseThisGameAsync();
         _notListed.Click += (_, _) => { _notOnBackloggd(); Close(); };
         _change.Click += (_, _) =>
         {
@@ -192,8 +256,9 @@ sealed partial class LogWindow : ThemedWindow
         };
         _noticeTimer.Tick += (_, _) => EndNotice();
         Load += async (_, _) => await SafeInitAsync();
-        // A log window says what it is doing in the bar until the log box is filled in.
-        if (request is not null)
+        // A log or match window says what it is doing in the bar from the start, so the bar never
+        // pushes the page down later.
+        if (request is not null || _matchMode)
         {
             _loading.Message = "";
             ShowBar(OpeningText);
@@ -205,6 +270,9 @@ sealed partial class LogWindow : ThemedWindow
 
     void Loaded()
     {
+        if (_loadFailed) return;
+        // A browse window has nothing more to say once its page is up after a Retry; the bar stays.
+        if (_request is null && !_matchMode && _message == OpeningText) ShowBar("");
         if (_loaded) return;
         _loaded = true;
         _loading.Visible = false;
@@ -227,7 +295,8 @@ sealed partial class LogWindow : ThemedWindow
         {
             Log.Write("errors", "log window init failed: " + ex);
             if (IsDisposed) return;
-            _loading.Message = "Couldn't start the browser view.";
+            // The bar carries the message and its buttons; the page area stays plain.
+            _loading.Message = "";
             ShowInitFailed(ex);
         }
     }
@@ -262,7 +331,14 @@ sealed partial class LogWindow : ThemedWindow
 
     public static string LoggingText(string label) => $"Logging {label}.";
 
-    public static string MatchedText(string label) => $"Matched to {label}.";
+    // On a page with neither a game nor results, such as the home page a sign-in ends on.
+    public static string SearchText(string name) => $"Search for \"{name}\" to log it, or press Retry.";
+
+    public static string UseText(string name) => $"Match \"{name}\" to this game?";
+
+    // Each search candidate is one step, so a long search shows it is moving on.
+    public static string FindingText(string name, int step, int count) =>
+        count > 1 ? $"Finding \"{name}\" on Backloggd ({step} of {count})..." : $"Finding \"{name}\" on Backloggd...";
 
     // A game page's title is its h1 and its release year ("Hollow Knight", "2017"); the tab title
     // reads "Hollow Knight (2017)" and is the fallback.
@@ -362,7 +438,23 @@ sealed partial class LogWindow : ThemedWindow
         // The log box is opened as soon as the page's DOM is ready, not after every image and
         // script on the page has loaded (NavigationCompleted, often seconds later).
         core.DOMContentLoaded += (_, _) => { Mark("dom"); Loaded(); TrackLanding(); _ = CheckPageAsync(0); };
-        core.NavigationCompleted += (_, _) => { Mark("loaded"); Loaded(); TrackLanding(); _ = CheckPageAsync(0); };
+        core.NavigationCompleted += (_, e) =>
+        {
+            Mark("loaded");
+            // An answer in the 400s is still a page of Backloggd's (a removed game, a check that it isn't a robot).
+            if (!e.IsSuccess && e.HttpStatusCode is 0 or >= 500 && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled) LoadFailed(e.WebErrorStatus.ToString());
+            Loaded();
+            TrackLanding();
+            _ = CheckPageAsync(0);
+        };
+        // The browser's own error page also gets a DOMContentLoaded, so it is known as one before that.
+        core.ContentLoading += (_, e) => { if (e.IsErrorPage) LoadFailed("error page"); };
+        core.NavigationStarting += (_, _) =>
+        {
+            if (!_loadFailed) return;
+            _loadFailed = false;
+            ShowBar(OpeningText);
+        };
         // A new document gets DOMContentLoaded; a page that changes its address in place (Turbo)
         // gets no such event, so it is checked once its content has been swapped in.
         core.SourceChanged += (_, e) => { TrackLanding(); if (!e.IsNewDocument) _ = CheckPageAsync(1000); };
@@ -386,8 +478,23 @@ sealed partial class LogWindow : ThemedWindow
 
     AdBlock? _ads;
 
+    void LoadFailed(string why)
+    {
+        if (_loadFailed || IsDisposed) return;
+        _loadFailed = true;
+        Log.Write("prefill", $"{_game?.Id ?? "browse"} page did not load: {why}");
+        // Whatever was filled in or searched went with the page, so the next one starts over.
+        _prefilled = false;
+        _formGameId = null;
+        _matchInjected = false;
+        ShowBar(LoadFailedText, retry: true);
+    }
+
+    public const string LoadFailedText = "Couldn't open Backloggd. Check your connection, then press Retry.";
+
     async Task CheckPageAsync(int delayMs)
     {
+        if (_loadFailed) return;
         if (_matchMode)
         {
             await CheckMatchModeAsync(delayMs);
@@ -397,7 +504,7 @@ sealed partial class LogWindow : ThemedWindow
         try
         {
             if (delayMs > 0) await Task.Delay(delayMs);
-            if (IsDisposed || _prefilled || _web.CoreWebView2 is null) return;
+            if (IsDisposed || _loadFailed || _prefilled || _web.CoreWebView2 is null) return;
 
             var uri = new Uri(_web.CoreWebView2.Source);
             if (!IsBackloggd(uri)) return;
@@ -424,7 +531,7 @@ sealed partial class LogWindow : ThemedWindow
                         if (!_matchInjected)
                         {
                             _matchInjected = true;
-                            ShowBar($"Finding \"{_game.DisplayName}\" on Backloggd...");
+                            ShowBar(FindingText(_game.DisplayName, _candidate + 1, _candidates.Count));
                             try
                             {
                                 if (!_searchClock.IsRunning) _searchClock.Start();
@@ -437,11 +544,11 @@ sealed partial class LogWindow : ThemedWindow
                             {
                                 _matchInjected = false;
                                 Log.Write("errors", $"match inject failed for {_game.Id}: {ex}");
-                                if (!IsDisposed) ShowBar($"Couldn't search Backloggd for \"{_game.DisplayName}\". Pick the game from the results.", retry: true, notListed: true);
+                                if (!IsDisposed) ShowBar($"Couldn't search for \"{_game.DisplayName}\". Pick the game from the results.", retry: true, notListed: true);
                             }
                         }
                     }
-                    else ShowBar($"Open the right game for \"{_game.DisplayName}\" from the results.", notListed: true);
+                    else ShowBar(SearchText(_game.DisplayName), retry: true, notListed: true);
                 }
                 return;
             }
@@ -482,7 +589,7 @@ sealed partial class LogWindow : ThemedWindow
         try
         {
             if (delayMs > 0) await Task.Delay(delayMs);
-            if (IsDisposed || _web.CoreWebView2 is null || _game is null) return;
+            if (IsDisposed || _loadFailed || _web.CoreWebView2 is null || _game is null) return;
             var uri = new Uri(_web.CoreWebView2.Source);
             if (!IsBackloggd(uri)) return;
             if (uri.AbsolutePath.StartsWith("/users/sign_in", StringComparison.OrdinalIgnoreCase))
@@ -493,15 +600,7 @@ sealed partial class LogWindow : ThemedWindow
             var m = GamePath().Match(uri.AbsolutePath);
             if (m.Success && IsSlug(m.Groups[1].Value))
             {
-                var slug = m.Groups[1].Value;
-                if (slug != _matchedSlug || _matchedTitle is null)
-                {
-                    _matchedSlug = slug;
-                    _matchedTitle = SaveMatchAsync(_game, slug);
-                }
-                var title = await _matchedTitle;
-                if (IsDisposed || slug != _matchedSlug) return;
-                ShowBar(MatchedText(title ?? slug), finish: true);
+                ShowBar(UseText(_game.DisplayName), finish: true);
                 return;
             }
             ShowBar($"Pick the right game for \"{_game.DisplayName}\".", notListed: true);
@@ -512,21 +611,35 @@ sealed partial class LogWindow : ThemedWindow
         }
     }
 
-    // Stores the match with the page's title (null when it can't be read, so no slug is kept as a title).
-    async Task<string?> SaveMatchAsync(GameRecord game, string slug)
+    string? PageSlug() =>
+        IsBackloggd(_web.CoreWebView2?.Source) && CurrentPath() is { } p && GamePath().Match(p.TrimEnd('/')) is { Success: true } m && IsSlug(m.Groups[1].Value) ? m.Groups[1].Value : null;
+
+    // Stores the open page as the match, with its title (null when it can't be read, so no slug is kept as a title).
+    async Task UseThisGameAsync()
     {
-        var title = await PageTitleAsync();
-        if (IsDisposed || slug != _matchedSlug) return title;
-        _slugFound(slug, title);
-        Log.Write("prefill", $"{game.Id} match mode saved slug {slug}{(title is null ? "" : $" as {title}")}");
-        return title;
+        if (_using || _game is null || PageSlug() is not { } slug) return;
+        _using = true;
+        try
+        {
+            var title = await PageTitleAsync();
+            // The user went on to another page meanwhile: its own check asks again.
+            if (IsDisposed || PageSlug() != slug) return;
+            _slugFound(slug, title);
+            Log.Write("prefill", $"{_game.Id} match mode saved slug {slug}{(title is null ? "" : $" as {title}")}");
+            Close();
+        }
+        catch (Exception ex)
+        {
+            Log.Write("errors", $"couldn't save the match for {_game.Id}: {ex}");
+        }
+        finally { _using = false; }
     }
 
     void OnMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         try
         {
-            if (!IsBackloggd(e.Source)) return;
+            if (_loadFailed || !IsBackloggd(e.Source)) return;
             using var doc = JsonDocument.Parse(e.WebMessageAsJson);
             var root = doc.RootElement;
             if (!root.TryGetProperty("type", out var typeProp)) return;
@@ -545,7 +658,7 @@ sealed partial class LogWindow : ThemedWindow
                     {
                         _candidate++;
                         _matchInjected = false;
-                        ShowBar($"Finding \"{_game.DisplayName}\" on Backloggd...");
+                        ShowBar(FindingText(_game.DisplayName, _candidate + 1, _candidates.Count));
                         _web.CoreWebView2.Navigate(SearchUrl(_candidate));
                         return;
                     }
@@ -594,9 +707,12 @@ sealed partial class LogWindow : ThemedWindow
         }
     }
 
-    public const string PrefillFailed = "Couldn't fill in the log form. Fill it in by hand, or press Retry.";
+    public const string PrefillFailed = "Couldn't fill in your log. Fill it in by hand, or press Retry.";
 
-    public const string InitFailed = "Couldn't start the browser view. Install the WebView2 Runtime, then press Retry.";
+    public const string InitFailed = "Couldn't show Backloggd. Install WebView2, then press Retry.";
+
+    // Any other start failure: what went wrong is in errors.log, which Open folder shows.
+    public const string InitErrorText = "Couldn't show Backloggd. Press Retry, or see the error file.";
 
     const string ReadBackScript =
         "(() => { const modal = document.querySelector('#journal-game-modal'); " +
@@ -664,39 +780,51 @@ sealed partial class LogWindow : ThemedWindow
         return Uri.TryCreate(src, UriKind.Absolute, out var u) ? (u.AbsolutePath.EndsWith('/') ? u.AbsolutePath : u.AbsolutePath + "/") : null;
     }
 
+    // The exception itself is in errors.log (SafeInitAsync wrote it), never in the bar.
     void ShowInitFailed(Exception ex)
     {
         _initFailed = true;
-        var missing = ex is WebView2RuntimeNotFoundException;
-        ShowBar(missing ? InitFailed : $"Couldn't start the browser view ({ex.GetType().Name}: {ex.Message}). Details in %APPDATA%\\BackloggdLogger\\logs\\errors.log.", retry: true);
-        _getWebView.Visible = missing;
-        _barButtons.Controls.SetChildIndex(_getWebView, 0);
+        if (ex is WebView2RuntimeNotFoundException)
+        {
+            ShowBar(InitFailed, retry: true);
+            SetButtons(_getWebView, _retry);
+        }
+        else
+        {
+            ShowBar(InitErrorText, retry: true);
+            SetButtons(_retry, _openFolder);
+        }
     }
 
     void ShowBar(string text, bool retry = false, bool notListed = false, bool change = false, bool finish = false)
     {
-        _noticeTimer.Stop();
-        _notice = null;
-        _getWebView.Visible = false;
-        _finish.Visible = finish;
-        _barText.Text = text;
-        _retry.Visible = retry;
-        _notListed.Visible = notListed;
-        _change.Visible = change;
+        _message = text;
+        if (_notice is null) _barText.Text = text;
+        SetButtons(new Control?[] { retry ? _retry : null, notListed ? _notListed : null, change ? _change : null, finish ? _finish : null }.OfType<Control>().ToArray());
         _bar.Visible = true;
     }
 
-    void HideBar() => _bar.Visible = false;
+    ThemedButton[] BarOrder => new[] { _getWebView, _retry, _openFolder, _notListed, _change, _finish };
 
+    void SetButtons(params Control[] shown)
+    {
+        _buttons = shown;
+        if (_notice is null) ShowButtons(shown);
+    }
+
+    // WinForms can reorder a panel's children when a hidden one is first shown, so the fixed order is set again.
+    void ShowButtons(Control[] shown)
+    {
+        var order = BarOrder;
+        foreach (var b in order) b.Visible = shown.Contains(b);
+        for (var i = 0; i < order.Length; i++) _barButtons.Controls.SetChildIndex(order[i], i);
+    }
+
+    // A notice is about another window, so the bar's buttons step aside while it shows and come back
+    // with the bar's own message, which may have changed meanwhile.
     public void Notice(string text)
     {
-        if (_notice is null)
-        {
-            _textBeforeNotice = _barText.Text;
-            _barBeforeNotice = _bar.Visible;
-            if (!_bar.Visible)
-                foreach (Control b in _barButtons.Controls) b.Visible = false;
-        }
+        ShowButtons(Array.Empty<Control>());
         _notice = text;
         _barText.Text = text;
         _bar.Visible = true;
@@ -704,15 +832,16 @@ sealed partial class LogWindow : ThemedWindow
         _noticeTimer.Start();
     }
 
+    // A bar that only showed for the notice keeps it: it stays true until this window closes, and
+    // the bar never hides.
     void EndNotice()
     {
         _noticeTimer.Stop();
-        if (_notice is not null && _barText.Text == _notice)
-        {
-            _barText.Text = _textBeforeNotice;
-            _bar.Visible = _barBeforeNotice;
-        }
+        if (_notice is null) return;
         _notice = null;
+        if (_message.Length == 0) return;
+        _barText.Text = _message;
+        ShowButtons(_buttons);
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)

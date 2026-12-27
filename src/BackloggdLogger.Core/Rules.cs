@@ -32,6 +32,9 @@ public static class Actions
             case PromptAnswer.Yes:
                 g.PendingStart = sessionStart;
                 return null;
+            case PromptAnswer.NotNow:
+                g.AskAgain = true;
+                return null;
             case PromptAnswer.Unseen:
                 g.Asked = false;
                 return null;

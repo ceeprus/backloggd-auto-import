@@ -109,4 +109,52 @@ public class ColumnLayoutTests
         Assert.Equal(new[] { 32, 64, 204 }, ColumnLayout.Fit(300, new[] { Icon, Time, Added }));
         Assert.Empty(ColumnLayout.Fit(300, Array.Empty<ColumnSpec>()));
     }
+
+    static ColumnSpec[] WithContent(int name, int backloggd, int source) => new[]
+    {
+        Icon, Name with { Content = name }, Time, Added, Backloggd with { Content = backloggd, Optional = true }, Source with { Content = source, Optional = true },
+    };
+
+    const int FixedSum = 32 + 64 + 92;
+
+    [Fact]
+    public void A_column_with_room_to_spare_gives_it_to_one_that_is_short()
+    {
+        // By weight Backloggd would get 180 of 660, under its 226, while Name has 300 for a text of 250.
+        var w = ColumnLayout.Fit(FixedSum + 660, WithContent(name: 250, backloggd: 226, source: 140));
+        Assert.True(w[1] >= 250 && w[4] >= 226 && w[5] >= 140, string.Join(",", w));
+        Assert.Equal(FixedSum + 660, w.Sum());
+    }
+
+    [Fact]
+    public void Without_room_for_every_text_the_short_texts_stay_whole_and_the_long_ones_share_by_weight()
+    {
+        var w = ColumnLayout.Fit(FixedSum + 600, WithContent(name: 900, backloggd: 900, source: 80));
+        Assert.Equal(new[] { 32, 325, 64, 92, 195, 80 }, w);
+    }
+
+    [Fact]
+    public void Too_narrow_leaves_out_Source_then_Backloggd_instead_of_shrinking_them()
+    {
+        var specs = WithContent(name: 300, backloggd: 300, source: 300);
+        Assert.All(ColumnLayout.Fit(FixedSum + 380, specs), w => Assert.True(w > 0));
+        Assert.Equal(0, ColumnLayout.Fit(FixedSum + 379, specs)[5]);
+        Assert.True(ColumnLayout.Fit(FixedSum + 280, specs)[4] >= 120);
+        Assert.Equal(new[] { 32, 279, 64, 92, 0, 0 }, ColumnLayout.Fit(FixedSum + 279, specs));
+        Assert.Equal(new[] { 32, 100, 64, 92, 0, 0 }, ColumnLayout.Fit(FixedSum + 100, specs));
+    }
+
+    [Fact]
+    public void Content_under_the_minimum_needs_only_its_content()
+    {
+        // "Steam" everywhere: Source holds 60, so nothing is left out at 340.
+        Assert.Equal(new[] { 32, 160, 64, 92, 120, 60 }, ColumnLayout.Fit(FixedSum + 340, WithContent(name: 300, backloggd: 300, source: 60)));
+    }
+
+    [Fact]
+    public void Every_width_is_filled_exactly_with_content_too()
+    {
+        for (var width = FixedSum + 64; width < 2000; width++)
+            Assert.Equal(width, ColumnLayout.Fit(width, WithContent(name: 333, backloggd: 217, source: 91)).Sum());
+    }
 }

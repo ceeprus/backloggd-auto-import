@@ -12,6 +12,8 @@ public class CoordinatorTests
         public void AskAfterClose(GameRecord g, TimeSpan p, DateTime s) { if (Throw) throw new InvalidOperationException("popup"); Calls.Add($"afterclose:{g.Id}"); }
         public void AskStatus(GameRecord g, TimeSpan p) => Calls.Add($"status:{g.Id}");
         public void Notify(string text) => Calls.Add($"notify:{text}");
+        public readonly List<string> Queued = new();
+        public void NotifyQueued(GameRecord g) => Queued.Add(g.Id);
     }
 
     sealed class FakeOpener : ILogOpener
@@ -121,6 +123,7 @@ public class CoordinatorTests
         _c.Answer(Id, PromptAnswer.Yes, Today);
         Stop();
         Assert.Equal(new[] { $"start:{Id}", $"status:{Id}" }, _p.Calls);
+        Assert.Equal(new[] { Id }, _p.Queued);
         Assert.Empty(_o.Opened);
         Assert.Equal(Today, _state.Games[Id].PendingStart);
         Assert.Equal(134, _state.Games[Id].LastSessionMinutes);
@@ -166,6 +169,42 @@ public class CoordinatorTests
         Stop();
         Assert.Equal(new[] { $"start:{Id}" }, _p.Calls);
         Assert.True(_state.Games[Id].Asked);
+    }
+
+    [Fact]
+    public void Not_now_at_the_start_asks_again_next_session_and_not_at_this_close()
+    {
+        Start();
+        _c.Answer(Id, PromptAnswer.NotNow, Today);
+        Stop();
+        Assert.Equal(new[] { $"start:{Id}" }, _p.Calls);
+        Start();
+        Stop();
+        Assert.Equal(new[] { $"start:{Id}", $"start:{Id}" }, _p.Calls);
+    }
+
+    [Fact]
+    public void Not_now_after_a_close_asks_again_after_the_next_one()
+    {
+        _state.Settings = _state.Settings with { AskOnStart = false };
+        Start();
+        Stop();
+        _c.Answer(Id, PromptAnswer.NotNow, Today);
+        Start();
+        Stop();
+        Assert.Equal(new[] { $"afterclose:{Id}", $"afterclose:{Id}" }, _p.Calls);
+    }
+
+    [Fact]
+    public void Never_after_an_earlier_not_now_stays_silent()
+    {
+        Start();
+        _c.Answer(Id, PromptAnswer.NotNow, Today);
+        _c.Answer(Id, PromptAnswer.Never, Today);
+        Stop();
+        Start();
+        Stop();
+        Assert.Equal(new[] { $"start:{Id}" }, _p.Calls);
     }
 
     [Fact]

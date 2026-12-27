@@ -89,9 +89,13 @@ public class MarkAsChoiceTests
         c.Pick(PlayedStatus.Completed);
         c.Pick(PlayedStatus.Completed);
         Assert.False(c.Changed);
+        Assert.False(c.CanSave);
         c.Toggle(Shelf.Backlog);
         c.Toggle(Shelf.Backlog);
         Assert.False(c.Changed);
+        // Save can still send it: the game may be in the Backlog on Backloggd.
+        Assert.True(c.CanSave);
+        Assert.False(c.Sent(Shelf.Backlog));
     }
 
     [Fact]

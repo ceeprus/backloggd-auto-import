@@ -16,7 +16,7 @@ static class Program
         Application.ThreadException += (_, e) => Log.Write("errors", "ui thread: " + e.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write("errors", "unhandled: " + e.ExceptionObject);
         StorageCaps.Start();
-        Application.Run(new TrayContext());
+        Application.Run(new TrayContext(updated: args.Contains(UpdatedArg)));
     }
 
     static bool WaitFor(Mutex mutex)

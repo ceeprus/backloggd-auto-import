@@ -11,10 +11,6 @@ sealed class MissedPopupsForm : ThemedWindow
 
     enum Column { Icon, Game, What, When }
 
-    // Fixed widths at 96 DPI; Game and What share what is left.
-    const int IconWidth = 32;
-    const int IconSize = 20;
-
     readonly AppState _state;
     readonly Action<MissedPopup> _showAgain;
     readonly GameList _list = new() { AccessibleName = "Missed popups", HeaderStyle = ColumnHeaderStyle.Nonclickable };
@@ -27,12 +23,11 @@ sealed class MissedPopupsForm : ThemedWindow
     readonly ThemedButton _dismissAll;
     readonly ImageList _rows;
     readonly GameIcons _icons = new();
-    readonly ToolTip _tip = Theme.DarkToolTip();
+    readonly ListTip _tip;
     readonly ThemedMenu _rowMenu = new();
     // "5 min ago" grows old while the window is open.
     readonly System.Windows.Forms.Timer _clock = new() { Interval = 30_000 };
     int _hot = -1;
-    string? _tipText;
 
     internal Func<DateTime> Clock = () => DateTime.Now;
 
@@ -45,7 +40,7 @@ sealed class MissedPopupsForm : ThemedWindow
         MinimumSize = SizeFromClientSize(new Size(560, 300));
 
         var root = Stack();
-        AddRow(root, Heading("Missed popups", Theme.S3));
+        AddTitleRow(root, "Missed popups");
 
         _rows = new ImageList { ImageSize = RowImage() };
         _list.SmallImageList = _rows;
@@ -71,7 +66,6 @@ sealed class MissedPopupsForm : ThemedWindow
         _dismiss = Button("Dismiss", ButtonKind.Secondary, Dismiss);
         left.Controls.Add(_show);
         left.Controls.Add(_dismiss);
-        foreach (Control c in left.Controls) c.Margin = new Padding(0, 0, Theme.S2 - Theme.FocusPad * 2, 0);
         _dismissAll = Button("Dismiss all", ButtonKind.Secondary, DismissAll);
 
         _bar = new ActionBar(left, _dismissAll) { Dock = DockStyle.Fill, Margin = new Padding(0, Theme.S3 - Theme.FocusPad, 0, 0) };
@@ -88,12 +82,9 @@ sealed class MissedPopupsForm : ThemedWindow
         _list.DrawSubItem += DrawCell;
         _list.SelectedIndexChanged += (_, _) => UpdateActions();
         _list.MouseMove += OnListMouseMove;
-        _list.MouseWheel += (_, _) => BeginInvoke(() =>
-        {
-            var p = _list.PointToClient(Cursor.Position);
-            SetHot(_list.ClientRectangle.Contains(p) ? _list.HitTest(p).Item?.Index ?? -1 : -1);
-        });
-        _list.MouseLeave += (_, _) => { SetHot(-1); SetTip(null); };
+        _list.Scrolled += () => { if (_hot >= 0) SetHot(_list.RowUnderPointer()); };
+        _list.MouseLeave += (_, _) => { SetHot(-1); _tip!.Set(null); };
+        _tip = new ListTip(_list, null, SelectedTip);
         _list.DoubleClick += (_, _) => ShowAgain();
         _list.SetColumnSpecs(ColumnSpecs);
         // A new ImageSize recreates the list's image list, which sets the row height again.
@@ -104,8 +95,6 @@ sealed class MissedPopupsForm : ThemedWindow
         _clock.Start();
 
         Refill();
-        // Enter shows the newest one again straight away.
-        if (_list.Items.Count > 0) { _list.Items[0].Selected = true; _list.Items[0].Focused = true; }
         EndBuild();
     }
 
@@ -125,8 +114,15 @@ sealed class MissedPopupsForm : ThemedWindow
 
     void Dismiss()
     {
-        if (Selected is { } m) _state.MissedPopups.Remove(m.Id);
+        if (Selected is not { } m) return;
+        _reveal = true;
+        try { _state.MissedPopups.Remove(m.Id); }
+        finally { _reveal = false; }
     }
+
+    // The queue is changing because of a key or button here, so the row that takes the place is scrolled to. Any other
+    // change keeps the scroll position the user chose.
+    bool _reveal;
 
     void DismissAll()
     {
@@ -139,7 +135,7 @@ sealed class MissedPopupsForm : ThemedWindow
     void OnQueueChanged()
     {
         if (IsDisposed) return;
-        try { Refill(); }
+        try { Refill(_reveal); }
         catch (Exception ex) { Log.Write("errors", "missed popups refill: " + ex); }
     }
 
@@ -178,14 +174,14 @@ sealed class MissedPopupsForm : ThemedWindow
 
     void BuildRowMenu()
     {
-        void Add(string text, Action act)
+        void Add(string text, Action act, string? key = null)
         {
-            var item = new ToolStripMenuItem(text);
+            var item = new ToolStripMenuItem(text) { ShortcutKeyDisplayString = key };
             item.Click += (_, _) => act();
             _rowMenu.Items.Add(item);
         }
-        Add("Show again", ShowAgain);
-        Add("Dismiss", Dismiss);
+        Add("Show again", ShowAgain, "Enter");
+        Add("Dismiss", Dismiss, "Del");
         _rowMenu.Items.Add(new ToolStripSeparator());
         Add("Dismiss all", DismissAll);
         _rowMenu.FitItemHeights();
@@ -236,8 +232,8 @@ sealed class MissedPopupsForm : ThemedWindow
     };
 
     // Keeps the selection on the same popup; when that one left the list, on the row that took its
-    // place, so Delete can be pressed again.
-    public void Refill()
+    // place, so Delete can be pressed again. With nothing selected it takes the newest, so Enter works at once.
+    public void Refill(bool reveal = false)
     {
         var selectedId = Selected?.Id;
         var selectedIndex = _list.SelectedIndices.Count > 0 ? _list.SelectedIndices[0] : -1;
@@ -251,20 +247,20 @@ sealed class MissedPopupsForm : ThemedWindow
             _list.Items.Clear();
             _list.Items.AddRange(rows);
             var keep = rows.FirstOrDefault(i => ((MissedPopup)i.Tag!).Id == selectedId)
-                ?? (selectedIndex >= 0 && rows.Length > 0 ? rows[Math.Min(selectedIndex, rows.Length - 1)] : null);
+                ?? (selectedIndex >= 0 && rows.Length > 0 ? rows[Math.Min(selectedIndex, rows.Length - 1)] : rows.FirstOrDefault());
             if (keep is not null) { keep.Selected = true; keep.Focused = true; }
         }
         finally { _list.EndUpdate(); }
         // After EndUpdate: inside an update the list can't scroll to a row near the end.
         if (_list.Items.Count > 0) _list.TopItem = _list.Items[Math.Min(top, _list.Items.Count - 1)];
-        if (_list.SelectedItems.Count > 0) _list.SelectedItems[0].EnsureVisible();
+        if (reveal && _list.SelectedItems.Count > 0) _list.SelectedItems[0].EnsureVisible();
         _hot = -1;
         var empty = _list.Items.Count == 0;
-        var hadFocus = ContainsFocus;
         _empty.Visible = empty;
         _list.Visible = !empty;
         _bar.Visible = !empty;
-        if (!empty && hadFocus && !ContainsFocus) _list.Focus();
+        // The empty state has nothing to focus, so a list that comes back takes the focus again.
+        if (!empty && ActiveControl is not { Visible: true }) ActiveControl = _list;
         FitList();
         MeasureColumns();
         UpdateActions();
@@ -284,8 +280,8 @@ sealed class MissedPopupsForm : ThemedWindow
         MeasureColumns();
     }
 
-    // A moved or restored window is painted again in full, so nothing drawn for the old place or
-    // size stays.
+    // A resized, maximized, restored or rescaled window is painted again in full, so nothing drawn for the old size
+    // stays. A plain move keeps every pixel, so it repaints nothing.
     void RepaintList()
     {
         _frame.Invalidate(true);
@@ -299,15 +295,19 @@ sealed class MissedPopupsForm : ThemedWindow
         RepaintList();
     }
 
+    FormWindowState _lastState = FormWindowState.Normal;
+
     protected override void OnSizeChanged(EventArgs e)
     {
         base.OnSizeChanged(e);
+        if (WindowState == _lastState) return;
+        _lastState = WindowState;
         if (_frame is not null) RepaintList();
     }
 
-    protected override void OnMove(EventArgs e)
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
-        base.OnMove(e);
+        base.OnDpiChanged(e);
         if (_frame is not null) RepaintList();
     }
 
@@ -317,7 +317,7 @@ sealed class MissedPopupsForm : ThemedWindow
     {
         var room = _frame.DisplayRectangle.Height;
         if (room <= 0) return;
-        var h = Math.Min(_list.WholeRowsHeight(room, Px(32)), _list.ContentHeight(Px(32)));
+        var h = Math.Min(_list.WholeRowsHeight(room, Px(Theme.RowHeight)), _list.ContentHeight(Px(Theme.RowHeight)));
         if (_list.Height != h) _list.Height = h;
     }
 
@@ -331,27 +331,29 @@ sealed class MissedPopupsForm : ThemedWindow
         if (focused is { Enabled: false } || ActiveControl is ThemedButton { Enabled: false }) ActiveControl = _list;
     }
 
-    int _whenWidth;
+    int _gameWidth, _whatWidth, _whenWidth;
 
     // When is as wide as its widest text ("Yesterday 21:40"), so it is never cut; measured again
     // whenever the rows, their texts or the DPI change.
     // The list adds one pixel under the image, so 31 gives the 32 px row.
-    Size RowImage() => new(1, Px(32) - 1);
+    Size RowImage() => new(1, Px(Theme.RowHeight) - 1);
 
     void MeasureColumns()
     {
-        var texts = _list.Items.Cast<ListViewItem>().Select(item => item.SubItems[(int)Column.When].Text);
-        _whenWidth = _list.ContentWidth(nameof(Column.When), texts, TextInset((int)Column.When), Px(Theme.S2), 0);
+        int Width(Column c) => _list.ContentWidth(c.ToString(), _list.Items.Cast<ListViewItem>().Select(item => item.SubItems[(int)c].Text), TextInset((int)c), Px(Theme.S2), 0);
+        _gameWidth = Width(Column.Game);
+        _whatWidth = Width(Column.What);
+        _whenWidth = Width(Column.When);
         _list.FitColumns();
     }
 
-    // Game and What share the rest 2:3. In a window too narrow for their minimums What gives up
-    // width first, then Game.
+    // Game and What get what their texts need, then share 2:3. In a window too narrow for their minimums What gives
+    // up width first, then Game.
     IReadOnlyList<ColumnSpec> ColumnSpecs() => new[]
     {
-        ColumnSpec.Fixed(Px(IconWidth)),
-        ColumnSpec.Flex(2, Px(140), Px(72), 2),
-        ColumnSpec.Flex(3, Px(160), Px(72), 1),
+        ColumnSpec.Fixed(Px(Theme.IconColumn)),
+        ColumnSpec.Flex(2, Px(140), Px(72), 2, _gameWidth),
+        ColumnSpec.Flex(3, Px(160), Px(72), 1, _whatWidth),
         ColumnSpec.Fixed(_whenWidth > 0 ? _whenWidth : Px(96)),
     };
 
@@ -360,7 +362,15 @@ sealed class MissedPopupsForm : ThemedWindow
         var hit = _list.HitTest(e.Location);
         SetHot(hit.Item?.Index ?? -1);
         var col = hit.Item is not null && hit.SubItem is not null ? hit.Item.SubItems.IndexOf(hit.SubItem) : -1;
-        SetTip(hit.Item is { } item ? TipFor(item, col) : null);
+        _tip.Set(hit.Item is { } item ? TipFor(item, col) : null);
+    }
+
+    internal (string? Text, Point At) SelectedTip()
+    {
+        if (_list.SelectedItems.Count == 0) return default;
+        var item = _list.SelectedItems[0];
+        var tips = Enumerable.Range(0, _list.Columns.Count).Select(c => TipFor(item, c)).OfType<string>().ToList();
+        return (tips.Count == 0 ? null : string.Join(Environment.NewLine, tips), new Point(TextRect(CellRect(item, (int)Column.Game), (int)Column.Game).X, item.Bounds.Bottom));
     }
 
     // A cell cut short shows its full text.
@@ -374,7 +384,7 @@ sealed class MissedPopupsForm : ThemedWindow
     }
 
     // Where a column's text starts inside its cell, the same for the header and the rows: 12 in the
-    // first column (the selected row's accent sits there), 8 in the others.
+    // first column (the selected row's pill sits there), 8 in the others.
     internal int TextInset(int col) => Px(col == 0 ? Theme.S3 : Theme.S2);
 
     Rectangle TextRect(Rectangle cell, int col)
@@ -390,14 +400,6 @@ sealed class MissedPopupsForm : ThemedWindow
         var room = TextRect(CellRect(item, col), col).Width;
         var need = TextRenderer.MeasureText(item.SubItems[col].Text, Theme.Body, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
         return need > room;
-    }
-
-    void SetTip(string? text)
-    {
-        if (text == _tipText) return;
-        _tipText = text;
-        _tip.Hide(_list);
-        _tip.SetToolTip(_list, text ?? "");
     }
 
     void SetHot(int index)
@@ -435,9 +437,8 @@ sealed class MissedPopupsForm : ThemedWindow
         var selected = e.Item.Selected;
         var raised = selected || e.ItemIndex == _hot;
         var cell = e.ColumnIndex == 0 ? CellRect(e.Item, 0) : e.Bounds;
-        using (var brush = new SolidBrush(selected ? Theme.Highlight : raised ? Theme.Raised : Theme.SurfaceAlt)) g.FillRectangle(brush, cell);
-        if (e.ColumnIndex == 0 && selected)
-            using (var brush = new SolidBrush(Theme.Accent)) g.FillRectangle(brush, row.X, row.Y, Px(2), row.Height);
+        Theme.PaintRowFill(g, cell, row, selected, raised);
+        if (e.ColumnIndex == 0 && selected) Theme.PaintSelectionPill(g, new Rectangle(row.X, row.Y, cell.Width, row.Height), DeviceDpi / 96f);
 
         if (e.ColumnIndex == (int)Column.Icon)
         {
@@ -451,7 +452,7 @@ sealed class MissedPopupsForm : ThemedWindow
     // The 20 px icon sits where the first column's text would start, centred in the 32 px row.
     internal Rectangle IconRect(Rectangle cell)
     {
-        var s = Px(IconSize);
+        var s = Px(Theme.IconSize);
         return new Rectangle(cell.X + TextInset(0), cell.Y + (cell.Height - s) / 2, s, s);
     }
 
@@ -459,6 +460,7 @@ sealed class MissedPopupsForm : ThemedWindow
     {
         if (m is null) return;
         var game = m.GameId is { } id && _state.Games.TryGetValue(id, out var record) ? record : null;
-        _icons.Draw(g, IconRect(cell), game is null ? AppAssets.Avatar : _icons.For(game), GameName(m), Px(4));
+        var icon = IconRect(cell);
+        _icons.Draw(g, icon, game is null ? AppAssets.Avatar : _icons.For(game, icon.Width), GameName(m), Px(Theme.ControlRadius));
     }
 }
